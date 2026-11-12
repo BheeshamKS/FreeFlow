@@ -132,7 +132,7 @@ class RecordingHUD(QWidget):
 
         elif new_state == "done":
             self.setCursor(Qt.CursorShape.ArrowCursor)
-            self.status_message = message or "Injected!"
+            self.status_message = message or "Dictated"
             self.anim_timer.stop()
             self.show()
             self.raise_()
@@ -232,18 +232,14 @@ class RecordingHUD(QWidget):
         bg_gradient.setColorAt(0.0, QColor(14, 14, 18, 250))  # DarkSurface (#0E0E12)
         bg_gradient.setColorAt(1.0, QColor(0, 0, 0, 252))    # DarkBackground (#000000)
 
-        # Ambient border glow depending on state
-        if self.state == "recording":
-            border_color = QColor(0, 230, 118, 180)   # AccentGreen (#00E676)
-        elif self.state in ("transcribing", "formatting"):
-            border_color = QColor(213, 0, 249, 180)  # AccentViolet (#D500F9)
-        elif self.state == "done":
-            border_color = QColor(90, 180, 255, 200)  # PrimaryBlue (#5AB4FF)
+        # Quiet hairline border (#26262E), accented with subtle red on error
+        if self.state == "error":
+            border_color = QColor(255, 82, 82, 130)   # Subtle AccentRed (#FF5252)
         else:
-            border_color = QColor(255, 82, 82, 190)   # AccentRed (#FF5252)
+            border_color = QColor(38, 38, 46, 230)    # DarkCardBorder (#26262E)
 
         painter.setBrush(QBrush(bg_gradient))
-        painter.setPen(QPen(border_color, 1.5))
+        painter.setPen(QPen(border_color, 1.0))
         painter.drawRoundedRect(rect, 27.0, 27.0)
 
         # 2. Glowing Voice Orb (Wispr style multi-layer radial gradient)
@@ -298,13 +294,16 @@ class RecordingHUD(QWidget):
         painter.setFont(font_main)
 
         if self.state == "error":
-            # Confine error text so it doesn't collide with action pills
-            right_margin = 216 if self.recovery_available else 148
-            text_rect = QRectF(48, 12, float(self.width() - 48 - right_margin), 34)
+            # Confine error text so it doesn't collide with action pills, and use clean elision
+            right_margin = 196 if self.recovery_available else 130
+            avail_w = int(self.width() - 48 - right_margin)
+            metrics = painter.fontMetrics()
+            elided = metrics.elidedText(self.status_message, Qt.TextElideMode.ElideRight, avail_w)
+            text_rect = QRectF(48, 12, float(avail_w), 34)
             painter.drawText(
                 text_rect,
                 int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
-                self.status_message
+                elided
             )
         else:
             painter.drawText(48, 34, self.status_message)
@@ -350,48 +349,51 @@ class RecordingHUD(QWidget):
             painter.drawLine(cx - 2, cy + 4, cx + 6, cy - 4)
 
         elif self.state == "error":
-            font_btn = QFont("Inter, Ubuntu, Cantarell, Sans-Serif", 9, QFont.Weight.DemiBold)
+            font_btn = QFont("Inter, Ubuntu, Cantarell, Sans-Serif", 9, QFont.Weight.Medium)
             painter.setFont(font_btn)
 
             if self.recovery_available:
-                # 1. "🔁 Retry" button
-                retry_w = 84.0
+                # 1. "Retry" button
+                retry_w = 72.0
                 retry_h = 26.0
-                retry_x = float(self.width() - 204.0)
+                retry_x = float(self.width() - 182.0)
                 retry_y = float((self.height() - retry_h) / 2.0)
                 retry_rect = QRectF(retry_x, retry_y, retry_w, retry_h)
 
-                painter.setBrush(QBrush(QColor(0, 230, 118, 45)))
-                painter.setPen(QPen(QColor(0, 230, 118, 210), 1.2))
-                painter.drawRoundedRect(retry_rect, 13.0, 13.0)
+                painter.setBrush(QBrush(QColor(24, 24, 28)))
+                painter.setPen(QPen(QColor(0, 230, 118, 180), 1.0))
+                painter.drawRoundedRect(retry_rect, 6.0, 6.0)
 
-                painter.setPen(QColor(105, 240, 174))
-                painter.drawText(retry_rect, int(Qt.AlignmentFlag.AlignCenter), "🔁 Retry")
+                painter.setPen(QColor(0, 230, 118))
+                painter.drawText(retry_rect, int(Qt.AlignmentFlag.AlignCenter), "Retry")
 
                 # 2. "Solutions →" button
-                sol_w = 100.0
+                sol_w = 92.0
                 sol_h = 26.0
                 sol_x = float(self.width() - sol_w - 12.0)
                 sol_y = retry_y
                 sol_rect = QRectF(sol_x, sol_y, sol_w, sol_h)
 
-                painter.setBrush(QBrush(QColor(255, 82, 82, 45)))
-                painter.setPen(QPen(QColor(255, 82, 82, 190), 1.2))
-                painter.drawRoundedRect(sol_rect, 13.0, 13.0)
+                painter.setBrush(QBrush(QColor(24, 24, 28)))
+                painter.setPen(QPen(QColor(38, 38, 46), 1.0))
+                painter.drawRoundedRect(sol_rect, 6.0, 6.0)
 
                 painter.setPen(QColor(255, 205, 210))
                 painter.drawText(sol_rect, int(Qt.AlignmentFlag.AlignCenter), "Solutions →")
             else:
-                # Single "View Solutions →" button
-                btn_w = 126.0
+                # Single "Solutions →" button
+                btn_w = 100.0
                 btn_h = 26.0
                 btn_x = float(self.width() - btn_w - 14.0)
                 btn_y = float((self.height() - btn_h) / 2.0)
                 btn_rect = QRectF(btn_x, btn_y, btn_w, btn_h)
 
-                painter.setBrush(QBrush(QColor(255, 82, 82, 45)))
-                painter.setPen(QPen(QColor(255, 82, 82, 190), 1.2))
-                painter.drawRoundedRect(btn_rect, 13.0, 13.0)
+                painter.setBrush(QBrush(QColor(24, 24, 28)))
+                painter.setPen(QPen(QColor(38, 38, 46), 1.0))
+                painter.drawRoundedRect(btn_rect, 6.0, 6.0)
+
+                painter.setPen(QColor(255, 205, 210))
+                painter.drawText(btn_rect, int(Qt.AlignmentFlag.AlignCenter), "Solutions →")
 
                 painter.setPen(QColor(255, 205, 210))
                 painter.drawText(btn_rect, int(Qt.AlignmentFlag.AlignCenter), "View Solutions →")

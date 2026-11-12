@@ -426,8 +426,8 @@ class MainWindow(QMainWindow):
         status_box = QVBoxLayout()
         status_box.setSpacing(6)
 
-        lbl_hk_title = QLabel("GLOBAL SHORTCUT")
-        lbl_hk_title.setStyleSheet("font-size: 9px; font-weight: 700; color: #52525b; letter-spacing: 0.8px;")
+        lbl_hk_title = QLabel("Global shortcut")
+        lbl_hk_title.setStyleSheet(f"font-size: 11px; font-weight: 500; color: {TEXT_TERTIARY};")
         status_box.addWidget(lbl_hk_title)
 
         self.footer_keycaps_container = QWidget()
@@ -437,8 +437,8 @@ class MainWindow(QMainWindow):
         self._update_footer_keycaps()
         status_box.addWidget(self.footer_keycaps_container)
 
-        self.lbl_sidebar_status = QLabel("● Ready")
-        self.lbl_sidebar_status.setStyleSheet(f"color: {PRIMARY_BLUE}; font-size: 11px; font-weight: 500;")
+        self.lbl_sidebar_status = QLabel("Ready")
+        self.lbl_sidebar_status.setStyleSheet(f"color: {PRIMARY_BLUE}; font-size: 12px; font-weight: 500;")
         status_box.addWidget(self.lbl_sidebar_status)
 
         layout.addLayout(status_box)
@@ -479,13 +479,13 @@ class MainWindow(QMainWindow):
     def _build_dashboard_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(44, 36, 44, 36)
-        layout.setSpacing(28)
+        layout.setContentsMargins(32, 28, 32, 28)
+        layout.setSpacing(24)
 
-        # Header with subtle negative letter spacing
+        # Header
         header = QVBoxLayout()
         h1 = QLabel("Voice Dictation")
-        h1.setStyleSheet(f"font-size: 24px; font-weight: 600; color: {TEXT_PRIMARY}; letter-spacing: -0.5px;")
+        h1.setStyleSheet(f"font-size: 22px; font-weight: 600; color: {TEXT_PRIMARY};")
         sub = QLabel("Hold or toggle your shortcut anywhere to transcribe directly into your active window.")
         sub.setStyleSheet(f"font-size: 13px; color: {TEXT_SECONDARY}; margin-top: 2px;")
         header.addWidget(h1)
@@ -496,9 +496,9 @@ class MainWindow(QMainWindow):
         hero = QFrame()
         hero.setObjectName("SurfaceCard")
         hero_layout = QVBoxLayout(hero)
-        hero_layout.setContentsMargins(32, 44, 32, 40)
+        hero_layout.setContentsMargins(24, 32, 24, 28)
         hero_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hero_layout.setSpacing(16)
+        hero_layout.setSpacing(14)
 
         # Voice Orb
         self.orb_widget = InteractiveVoiceOrb()
@@ -507,7 +507,7 @@ class MainWindow(QMainWindow):
 
         # Status text below orb
         self.lbl_orb_status = QLabel("Ready to Dictate")
-        self.lbl_orb_status.setStyleSheet(f"font-size: 15px; font-weight: 500; color: {TEXT_PRIMARY}; letter-spacing: -0.2px;")
+        self.lbl_orb_status.setStyleSheet(f"font-size: 14px; font-weight: 500; color: {TEXT_PRIMARY};")
         hero_layout.addWidget(self.lbl_orb_status, alignment=Qt.AlignmentFlag.AlignCenter)
 
         # Apple-style Tactile Keyboard Shortcut Badge
@@ -535,13 +535,13 @@ class MainWindow(QMainWindow):
         hero_layout.addWidget(self.btn_hotkey_badge, alignment=Qt.AlignmentFlag.AlignCenter)
 
         # Audio Recovery Banner / Button (Hidden by default, shown when transcription fails or recovery audio is available)
-        self.btn_retry_recovery = QPushButton("🔁 Retry Last Audio Recording")
+        self.btn_retry_recovery = QPushButton("Retry Last Audio Recording")
         self.btn_retry_recovery.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_retry_recovery.setVisible(False)
         self.btn_retry_recovery.setStyleSheet(f"""
             QPushButton {{
-                background-color: #062B1F;
-                color: #69F0AE;
+                background-color: {DARK_CARD};
+                color: {ACCENT_GREEN};
                 border: 1px solid {ACCENT_GREEN};
                 border-radius: 6px;
                 padding: 7px 16px;
@@ -562,9 +562,9 @@ class MainWindow(QMainWindow):
         stats_row = QHBoxLayout()
         stats_row.setSpacing(14)
 
-        self.stat_today = self._build_clean_metric_card("TOTAL DICTATIONS", "0", "0 recorded today")
-        self.stat_words = self._build_clean_metric_card("WORDS SPOKEN", "0", "Saved ~0 mins typing")
-        self.stat_speed = self._build_clean_metric_card("LATENCY", "~300ms", "Groq Whisper Large v3")
+        self.stat_today = self._build_clean_metric_card("Total dictations", "0", "0 recorded today")
+        self.stat_words = self._build_clean_metric_card("Words spoken", "0", "Saved ~0 min typing")
+        self.stat_speed = self._build_clean_metric_card("Speech engine", "Groq Whisper", "Whisper Large v3")
 
         stats_row.addWidget(self.stat_today)
         stats_row.addWidget(self.stat_words)
@@ -582,17 +582,17 @@ class MainWindow(QMainWindow):
         layout.setSpacing(4)
 
         lbl = QLabel(label)
-        lbl.setStyleSheet("font-size: 10px; font-weight: 600; color: #62666d; letter-spacing: 0.8px;")
+        lbl.setStyleSheet(f"font-size: 11px; font-weight: 500; color: {TEXT_TERTIARY};")
         layout.addWidget(lbl)
 
         val = QLabel(value)
         val.setObjectName("MetricVal")
-        val.setStyleSheet("font-size: 24px; font-weight: 600; color: #f4f4f6; letter-spacing: -0.5px; margin: 2px 0;")
+        val.setStyleSheet(f"font-size: 24px; font-weight: 600; color: {TEXT_PRIMARY}; margin: 2px 0;")
         layout.addWidget(val)
 
         sub = QLabel(note)
         sub.setObjectName("MetricSub")
-        sub.setStyleSheet("font-size: 11px; color: #8a8f98;")
+        sub.setStyleSheet(f"font-size: 11px; color: {TEXT_SECONDARY};")
         layout.addWidget(sub)
 
         return card
@@ -602,11 +602,12 @@ class MainWindow(QMainWindow):
         total_count = self.history.get_total_count()
         total_words = self.history.get_total_words()
         saved_mins = max(1, round(total_words / 40.0)) if total_words > 0 else 0
+        min_unit = "min" if saved_mins == 1 else "mins"
 
         self.stat_today.findChild(QLabel, "MetricVal").setText(str(total_count))
         self.stat_today.findChild(QLabel, "MetricSub").setText(f"{today_count} recorded today")
         self.stat_words.findChild(QLabel, "MetricVal").setText(f"{total_words:,}")
-        self.stat_words.findChild(QLabel, "MetricSub").setText(f"Saved ~{saved_mins} mins typing")
+        self.stat_words.findChild(QLabel, "MetricSub").setText(f"Saved ~{saved_mins} {min_unit} typing")
 
         if hasattr(self, "nav_history"):
             self.nav_history.set_badge(str(total_count))
@@ -627,7 +628,7 @@ class MainWindow(QMainWindow):
             if available:
                 mins, secs = divmod(int(duration), 60)
                 dur_str = f" ({mins}m {secs:02d}s)" if duration > 0 else ""
-                self.btn_retry_recovery.setText(f"🔁 Retry Last Audio Recording{dur_str}")
+                self.btn_retry_recovery.setText(f"Retry Last Audio Recording{dur_str}")
                 self.btn_retry_recovery.setVisible(True)
             else:
                 self.btn_retry_recovery.setVisible(False)
@@ -643,17 +644,17 @@ class MainWindow(QMainWindow):
     def _build_history_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(44, 36, 44, 36)
+        layout.setContentsMargins(32, 28, 32, 28)
         layout.setSpacing(18)
 
-        # Header with subtle tracking
+        # Header
         header = QVBoxLayout()
         header.setSpacing(4)
         h1 = QLabel("Dictation History")
-        h1.setStyleSheet("font-size: 24px; font-weight: 600; color: #f4f4f6; letter-spacing: -0.5px;")
+        h1.setStyleSheet(f"font-size: 22px; font-weight: 600; color: {TEXT_PRIMARY};")
 
         self.lbl_history_sub = QLabel(f"{len(self.history.entries)} transcripts stored locally on your device.")
-        self.lbl_history_sub.setStyleSheet("font-size: 13px; color: #8a8f98;")
+        self.lbl_history_sub.setStyleSheet(f"font-size: 13px; color: {TEXT_SECONDARY};")
         header.addWidget(h1)
         header.addWidget(self.lbl_history_sub)
         layout.addLayout(header)
@@ -668,23 +669,8 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(self.input_search)
 
         self.btn_clear_history = QPushButton("Clear All")
+        self.btn_clear_history.setObjectName("GhostAction")
         self.btn_clear_history.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_clear_history.setStyleSheet("""
-            QPushButton {
-                background-color: transparent;
-                color: #71717a;
-                border: 1px solid #1f232c;
-                border-radius: 6px;
-                padding: 7px 14px;
-                font-size: 12px;
-                font-weight: 500;
-            }
-            QPushButton:hover {
-                background-color: rgba(239, 68, 68, 0.08);
-                border-color: rgba(239, 68, 68, 0.35);
-                color: #ef4444;
-            }
-        """)
         self.btn_clear_history.clicked.connect(self._clear_history)
         toolbar.addWidget(self.btn_clear_history)
         layout.addLayout(toolbar)
@@ -692,7 +678,7 @@ class MainWindow(QMainWindow):
         # Scrollable Feed
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("background: transparent; border: none;")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         self.history_container = QWidget()
         self.history_layout = QVBoxLayout(self.history_container)
@@ -718,7 +704,7 @@ class MainWindow(QMainWindow):
 
         if not entries:
             empty = QLabel("No dictations recorded yet." if not query else "No matching transcripts found.")
-            empty.setStyleSheet("color: #62666d; font-size: 13px; padding: 40px;")
+            empty.setStyleSheet(f"color: {TEXT_TERTIARY}; font-size: 13px; padding: 40px;")
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.history_layout.insertWidget(0, empty)
             return
@@ -736,20 +722,21 @@ class MainWindow(QMainWindow):
 
         top = QHBoxLayout()
         meta = QLabel(f"{entry.time_str}  •  {entry.word_count} words  •  {entry.duration_sec}s")
-        meta.setStyleSheet("font-size: 11px; color: #62666d; font-weight: 500;")
+        meta.setStyleSheet(f"font-size: 11px; color: {TEXT_TERTIARY}; font-weight: 500;")
         top.addWidget(meta)
         top.addStretch()
 
         btn_copy = QPushButton("Copy")
         btn_copy.setObjectName("GhostAction")
-        btn_copy.setFixedWidth(56)
+        btn_copy.setMinimumWidth(64)
+        btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_copy.clicked.connect(lambda _, t=entry.text, b=btn_copy: self._copy_to_clipboard(t, b))
         top.addWidget(btn_copy)
         layout.addLayout(top)
 
         txt = QLabel(entry.text)
         txt.setWordWrap(True)
-        txt.setStyleSheet("font-size: 13px; color: #d0d6e0; line-height: 1.5;")
+        txt.setStyleSheet(f"font-size: 13px; color: {TEXT_PRIMARY}; line-height: 1.5;")
         layout.addWidget(txt)
 
         return card
@@ -757,7 +744,7 @@ class MainWindow(QMainWindow):
     def _copy_to_clipboard(self, text: str, btn: QPushButton):
         QApplication.clipboard().setText(text)
         orig = btn.text()
-        btn.setText("Copied!")
+        btn.setText("Copied")
         QTimer.singleShot(1400, lambda: btn.setText(orig))
 
     def _clear_history(self):
@@ -779,15 +766,15 @@ class MainWindow(QMainWindow):
     def _build_settings_page(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("background: transparent; border: none;")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(44, 36, 44, 36)
+        layout.setContentsMargins(32, 28, 32, 28)
         layout.setSpacing(24)
 
         h1 = QLabel("Settings & Preferences")
-        h1.setStyleSheet("font-size: 24px; font-weight: 600; color: #f4f4f6; letter-spacing: -0.5px;")
+        h1.setStyleSheet(f"font-size: 22px; font-weight: 600; color: {TEXT_PRIMARY};")
         layout.addWidget(h1)
 
         # 1. Hotkey Section
@@ -795,7 +782,7 @@ class MainWindow(QMainWindow):
         hk_layout = card_hotkey.layout()
 
         hk_hint = QLabel("Click 'Record Shortcut' and press your desired keyboard combination:")
-        hk_hint.setStyleSheet("font-size: 12px; color: #8a8f98; margin-bottom: 6px;")
+        hk_hint.setStyleSheet(f"font-size: 12px; color: {TEXT_SECONDARY}; margin-bottom: 6px;")
         hk_layout.addWidget(hk_hint)
 
         self.shortcut_recorder = ShortcutRecorderWidget(
@@ -826,7 +813,7 @@ class MainWindow(QMainWindow):
         au_layout = card_audio.layout()
 
         mic_desc = QLabel("Select the physical or virtual microphone FreeFlow records from:")
-        mic_desc.setStyleSheet("font-size: 12px; color: #8a8f98; margin-bottom: 6px;")
+        mic_desc.setStyleSheet(f"font-size: 12px; color: {TEXT_SECONDARY}; margin-bottom: 6px;")
         au_layout.addWidget(mic_desc)
 
         mic_row = QHBoxLayout()
@@ -834,7 +821,6 @@ class MainWindow(QMainWindow):
         self.btn_refresh_mics = QPushButton("Refresh Devices")
         self.btn_refresh_mics.setObjectName("GhostAction")
         self.btn_refresh_mics.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_refresh_mics.setFixedWidth(130)
         self.btn_refresh_mics.clicked.connect(self._populate_audio_devices)
         mic_row.addWidget(self.combo_device, 1)
         mic_row.addWidget(self.btn_refresh_mics)
@@ -858,7 +844,7 @@ class MainWindow(QMainWindow):
         self.chk_close_to_tray.setChecked(self.config.close_to_tray)
         l_layout.addWidget(self.chk_close_to_tray)
 
-        self.chk_show_hud = QCheckBox("Show floating Wispr Flow HUD capsule during recording")
+        self.chk_show_hud = QCheckBox("Show floating HUD capsule during recording")
         self.chk_show_hud.setChecked(self.config.show_hud)
         l_layout.addWidget(self.chk_show_hud)
         layout.addWidget(card_launch)
@@ -893,11 +879,11 @@ class MainWindow(QMainWindow):
 
         check_row = QHBoxLayout()
         lbl_v = QLabel(f"Current version: <b>v{APP_VERSION}</b>")
-        lbl_v.setStyleSheet("font-size: 13px; color: #8a8f98;")
+        lbl_v.setStyleSheet(f"font-size: 13px; color: {TEXT_SECONDARY};")
         check_row.addWidget(lbl_v)
 
         self.lbl_update_status = QLabel("")
-        self.lbl_update_status.setStyleSheet("font-size: 12px; color: #8a8f98;")
+        self.lbl_update_status.setStyleSheet(f"font-size: 12px; color: {TEXT_SECONDARY};")
         check_row.addWidget(self.lbl_update_status, 1)
 
         self.btn_check_updates = QPushButton("Check for Updates Now")
@@ -932,67 +918,64 @@ class MainWindow(QMainWindow):
         api_row.addWidget(self.btn_test)
         a_layout.addLayout(api_row)
 
-        hint = QLabel("<small style='color:#62666d;'>Free API keys available at <a href='https://console.groq.com/keys' style='color:#10b981;'>console.groq.com/keys</a></small>")
+        hint = QLabel(f"<small style='color:{TEXT_TERTIARY};'>Free API keys available at <a href='https://console.groq.com/keys' style='color:{PRIMARY_BLUE};'>console.groq.com/keys</a></small>")
         hint.setOpenExternalLinks(True)
         a_layout.addWidget(hint)
         layout.addWidget(card_api)
 
-        # 4. Setup Wizard Section
+        # 6. Setup Wizard Section
         card_wizard = self._create_section_card("First-Time Setup Guide")
         w_layout = card_wizard.layout()
         w_desc = QLabel("Re-run the initial onboarding setup wizard to reconfigure speech models, shortcuts, or system integration.")
-        w_desc.setStyleSheet("font-size: 12px; color: #8a8f98; margin-bottom: 6px;")
+        w_desc.setStyleSheet(f"font-size: 12px; color: {TEXT_SECONDARY}; margin-bottom: 6px;")
         w_layout.addWidget(w_desc)
 
         btn_run_wizard = QPushButton("Launch Setup Wizard")
         btn_run_wizard.setObjectName("GhostAction")
         btn_run_wizard.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_run_wizard.setFixedWidth(180)
         btn_run_wizard.clicked.connect(self._open_onboarding_wizard)
         w_layout.addWidget(btn_run_wizard)
         layout.addWidget(card_wizard)
 
-        # 5. Common Troubleshooting & Help Guide
+        # 7. Common Troubleshooting & Help Guide
         card_trouble = self._create_section_card("Common Troubleshooting & Help")
         t_layout = card_trouble.layout()
-        t_desc = QLabel("Browse solutions for API keys, Windows Defender Firewall, microphone capture, test diagnostics, or report issues.")
-        t_desc.setStyleSheet("font-size: 12px; color: #8a8f98; margin-bottom: 6px;")
+        t_desc = QLabel("Browse solutions for API keys, network connectivity, microphone capture, test diagnostics, or report issues.")
+        t_desc.setStyleSheet(f"font-size: 12px; color: {TEXT_SECONDARY}; margin-bottom: 6px;")
         t_layout.addWidget(t_desc)
 
         btn_trouble = QPushButton("Open Common Troubleshooting Guide")
         btn_trouble.setObjectName("GhostAction")
         btn_trouble.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_trouble.setFixedWidth(260)
         btn_trouble.clicked.connect(self._open_troubleshooting_guide)
         t_layout.addWidget(btn_trouble)
         layout.addWidget(card_trouble)
 
-        # 6. Application Control (Quit)
+        # 8. Application Control (Quit)
         card_app_ctrl = self._create_section_card("Application Control")
         ac_layout = card_app_ctrl.layout()
         ac_desc = QLabel("Fully terminate FreeFlow and shut down background listeners.")
-        ac_desc.setStyleSheet("font-size: 12px; color: #8a8f98; margin-bottom: 6px;")
+        ac_desc.setStyleSheet(f"font-size: 12px; color: {TEXT_SECONDARY}; margin-bottom: 6px;")
         ac_layout.addWidget(ac_desc)
 
         btn_quit = QPushButton("Quit FreeFlow")
-        btn_quit.setStyleSheet("""
-            QPushButton {
-                background-color: #1a1012;
-                color: #f87171;
-                border: 1px solid #3b171c;
+        btn_quit.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {DARK_CARD};
+                color: {ACCENT_RED};
+                border: 1px solid {DARK_CARD_BORDER};
                 border-radius: 8px;
-                padding: 9px 18px;
+                padding: 8px 18px;
                 font-size: 13px;
                 font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #ef4444;
-                border-color: #ef4444;
-                color: #ffffff;
-            }
+            }}
+            QPushButton:hover {{
+                background-color: #261114;
+                border-color: {ACCENT_RED};
+                color: #FFFFFF;
+            }}
         """)
         btn_quit.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_quit.setFixedWidth(140)
         btn_quit.clicked.connect(self._on_quit_clicked)
         ac_layout.addWidget(btn_quit)
         layout.addWidget(card_app_ctrl)
@@ -1018,11 +1001,11 @@ class MainWindow(QMainWindow):
         card = QFrame()
         card.setObjectName("SurfaceCard")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(10)
 
         t = QLabel(title)
-        t.setStyleSheet("font-size: 14px; font-weight: 600; color: #f4f4f6; letter-spacing: -0.2px;")
+        t.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {TEXT_PRIMARY};")
         layout.addWidget(t)
         return card
 
@@ -1134,7 +1117,7 @@ class MainWindow(QMainWindow):
     def show_update_banner(self, tag: str, notes: str, updater: UpdateManager):
         """Surface update notification banner across top of window."""
         self._active_updater = updater
-        self.lbl_banner_text.setText(f"● FreeFlow <b>{tag}</b> is available! Click to update seamlessly.")
+        self.lbl_banner_text.setText(f"Update available: FreeFlow <b>{tag}</b>")
         self.btn_banner_action.setText("Update & Restart")
         self.btn_banner_action.setEnabled(True)
         self.update_banner.show()
@@ -1192,19 +1175,19 @@ class MainWindow(QMainWindow):
 
     def _on_window_update_available(self, tag: str, notes: str, asset: dict):
         self.btn_check_updates.setEnabled(True)
-        self.lbl_update_status.setText(f"Update {tag} available!")
-        self.lbl_update_status.setStyleSheet("color: #10b981; font-weight: 600; font-size: 12px;")
+        self.lbl_update_status.setText(f"Update {tag} available")
+        self.lbl_update_status.setStyleSheet(f"color: {ACCENT_GREEN}; font-weight: 500; font-size: 12px;")
         self.show_update_banner(tag, notes, self._window_updater)
 
     def _on_window_up_to_date(self):
         self.btn_check_updates.setEnabled(True)
         self.lbl_update_status.setText("FreeFlow is up to date.")
-        self.lbl_update_status.setStyleSheet("color: #8a8f98; font-size: 12px;")
+        self.lbl_update_status.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 12px;")
 
     def _on_window_check_error(self, err: str):
         self.btn_check_updates.setEnabled(True)
         self.lbl_update_status.setText("Could not reach GitHub.")
-        self.lbl_update_status.setStyleSheet("color: #ef4444; font-size: 12px;")
+        self.lbl_update_status.setStyleSheet(f"color: {ACCENT_RED}; font-size: 12px;")
 
     def _save_settings(self, *args):
         """Silently persist configuration and apply changes immediately in real time."""
@@ -1245,16 +1228,16 @@ class MainWindow(QMainWindow):
         self.orb_widget.set_state(state)
         if state == "recording":
             self.lbl_orb_status.setText("Listening...")
-            self.lbl_sidebar_status.setText("● Recording...")
-            self.lbl_sidebar_status.setStyleSheet(f"color: {ACCENT_GREEN}; font-size: 11px; font-weight: 600;")
+            self.lbl_sidebar_status.setText("Recording...")
+            self.lbl_sidebar_status.setStyleSheet(f"color: {ACCENT_GREEN}; font-size: 12px; font-weight: 500;")
         elif state == "transcribing":
             self.lbl_orb_status.setText("Transcribing with Whisper...")
-            self.lbl_sidebar_status.setText("● Transcribing...")
-            self.lbl_sidebar_status.setStyleSheet(f"color: {ACCENT_VIOLET}; font-size: 11px; font-weight: 600;")
+            self.lbl_sidebar_status.setText("Transcribing...")
+            self.lbl_sidebar_status.setStyleSheet(f"color: {ACCENT_VIOLET}; font-size: 12px; font-weight: 500;")
         else:
             self.lbl_orb_status.setText("Ready to Dictate")
-            self.lbl_sidebar_status.setText("● Ready")
-            self.lbl_sidebar_status.setStyleSheet(f"color: {PRIMARY_BLUE}; font-size: 11px; font-weight: 500;")
+            self.lbl_sidebar_status.setText("Ready")
+            self.lbl_sidebar_status.setStyleSheet(f"color: {PRIMARY_BLUE}; font-size: 12px; font-weight: 500;")
 
     def update_audio_level(self, level: float):
         self.orb_widget.set_audio_level(level)

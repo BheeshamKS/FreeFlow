@@ -49,6 +49,17 @@ In **every prompt and user task**, the agent must systematically activate, consu
 
 ### Cumulative Release Log
 
+#### Version 1.2.3 (2026-11-13) — Anti-Slop UI Polish, Tactile Keycaps & Dialog Layout Refinements
+- **Anti-Slop Design & UI Unslop**:
+  - Eliminated emoji pills (`🔁`), exclamation marks (`Injected!`), and promotional hype across HUD, Tray, Dashboard, Onboarding, and Dialogs.
+  - Replaced hardcoded teal and slate hex values with unified obsidian design tokens (`#000000`, `#0E0E12`, `#18181C`, `#26262E`, `#5AB4FF`, `#00E676`, `#D500F9`).
+  - Scoped QSS stylesheet rules so `QScrollArea` does not strip inner card backgrounds, borders, or hover highlights.
+  - Added text elision with font metrics in the floating HUD capsule to prevent collision between long error descriptions and action pills.
+  - Streamlined Onboarding Step 1 by eliminating redundant in-page CTA buttons, establishing the bottom bar `Continue →` button as the sole primary action.
+  - Escaped ampersands in dialog navigation buttons (`Network && Proxy`) to prevent Qt shortcut mnemonic underline artifacts.
+  - Formatted tactile keyboard shortcuts (`QLabel.Keycap`) with monospace typography and subtle bottom elevation.
+- **Quality Gate**: 41 automated unit and integration tests passing cleanly.
+
 #### Version 1.2.2 (2026-10-27) — Audio Recovery Buffer, Background Boot Startup & Launcher Activation
 - **Terminal & Application Menu Launch Activation**:
   - Removed faulty `INVOCATION_ID` check in `app.py` that incorrectly identified manual terminal and desktop launcher invocations under systemd user sessions (GNOME, Pop!_OS, KDE) as boot autostart instances.

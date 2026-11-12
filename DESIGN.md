@@ -97,3 +97,15 @@ The official FreeFlow logo mark features three dynamic vertical flow pulses with
 FreeFlow maintains identical design tokens, colors, and visual rhythm across:
 - **FreeFlow (Desktop)**: Linux (X11 & Wayland), Windows 10/11, macOS
 - **FreeFlow Pocket (Android)**: Jetpack Compose Material 3 theme (`Color.kt`, `Theme.kt`, `Type.kt`)
+
+---
+
+## 6. Anti-Slop Design & Spatial Discipline
+
+To ensure a focused, professional utility feel and avoid common AI-generated design slop:
+
+1. **4px Grid Discipline**: All padding, margins, and gaps strictly align to 4px multiples (4px, 8px, 12px, 16px, 20px, 24px).
+2. **Single Primary CTA**: Every screen or dialog presents at most one prominent primary action (`#5AB4FF` fill); all auxiliary or dismissive actions use ghost/secondary styling.
+3. **No Emoji Clutter**: Action buttons, status labels, and pills use clean typography without emoji markers (e.g., `Retry` instead of `🔁 Retry`, `Dictated` instead of `Injected!`).
+4. **Graceful Text Elision**: Any dynamic status string or diagnostic error in compact surfaces (such as the HUD capsule) is metered with font metrics and cleanly elided to prevent layout collisions.
+5. **Tactile Keycaps**: Shortcut displays use dedicated `.Keycap` styling with mono typography, subtle boundary hairlines, and restrained bottom elevation.

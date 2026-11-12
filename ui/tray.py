@@ -82,7 +82,7 @@ class SystemTrayController(QObject):
         self.menu.addAction(self.toggle_action)
 
         # Retry recovery audio action (visible when unsaved/failed audio is cached)
-        self.retry_action = QAction("🔁 Retry Last Audio Transcription", self.menu)
+        self.retry_action = QAction("Retry Last Audio Transcription", self.menu)
         self.retry_action.triggered.connect(self._on_retry_clicked)
         self.retry_action.setVisible(False)
         self.menu.addAction(self.retry_action)
@@ -254,7 +254,7 @@ class SystemTrayController(QObject):
             if available:
                 mins, secs = divmod(int(duration), 60)
                 dur_str = f" ({mins}m {secs:02d}s)" if duration > 0 else ""
-                self.retry_action.setText(f"🔁 Retry Last Audio Transcription{dur_str}")
+                self.retry_action.setText(f"Retry Last Audio Transcription{dur_str}")
                 self.retry_action.setVisible(True)
             else:
                 self.retry_action.setVisible(False)

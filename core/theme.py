@@ -59,6 +59,14 @@ def get_application_stylesheet() -> str:
         QWidget#ContentCanvas {{
             background-color: {DARK_BACKGROUND};
         }}
+        /* Clean Obsidian Scroll Areas */
+        QScrollArea {{
+            background: transparent;
+            border: none;
+        }}
+        QScrollArea > QWidget > QWidget {{
+            background: transparent;
+        }}
         /* Elegant Obsidian Card Panels */
         QFrame#SurfaceCard, QFrame[surface="true"], QFrame.CardFrame {{
             background-color: {DARK_CARD};
@@ -68,13 +76,20 @@ def get_application_stylesheet() -> str:
         QFrame#SurfaceCard:hover {{
             border-color: {DARK_CARD_BORDER_HOVER};
         }}
+        /* Recovery & Alert Surfaces */
+        QFrame#RecoveryCard {{
+            background-color: {ACCENT_GREEN_BG};
+            border: 1px solid {DARK_CARD_BORDER};
+            border-left: 3px solid {ACCENT_GREEN};
+            border-radius: 10px;
+        }}
         /* Primary Buttons */
         QPushButton#PrimaryAction, QPushButton[variant="primary"], QPushButton.PrimaryBtn {{
             background-color: {PRIMARY_BLUE};
             color: #000000;
             border: 1px solid {PRIMARY_BLUE};
             border-radius: 8px;
-            padding: 9px 18px;
+            padding: 8px 18px;
             font-size: 13px;
             font-weight: 600;
         }}
@@ -101,6 +116,21 @@ def get_application_stylesheet() -> str:
             background-color: {DARK_CARD_HOVER};
             border-color: {DARK_CARD_BORDER_HOVER};
             color: #ffffff;
+        }}
+        QPushButton#GhostAction:pressed, QPushButton[variant="ghost"]:pressed, QPushButton.SecondaryBtn:pressed {{
+            background-color: #121216;
+        }}
+        /* Tactile Keycaps */
+        QLabel.Keycap {{
+            background-color: {DARK_CARD};
+            color: {PRIMARY_BLUE};
+            border: 1px solid {DARK_CARD_BORDER};
+            border-bottom: 2px solid {DARK_CARD_BORDER_HOVER};
+            border-radius: 4px;
+            padding: 4px 8px;
+            font-size: 11px;
+            font-weight: 600;
+            font-family: {FONT_MONO};
         }}
         /* Form inputs */
         QLineEdit, QTextEdit, QComboBox {{
@@ -148,5 +178,13 @@ def get_application_stylesheet() -> str:
         }}
         QScrollBar::handle:vertical:hover {{
             background: {DARK_CARD_BORDER_HOVER};
+        }}
+        QToolTip {{
+            background-color: {DARK_CARD};
+            color: {TEXT_PRIMARY};
+            border: 1px solid {DARK_CARD_BORDER};
+            border-radius: 6px;
+            padding: 4px 8px;
+            font-size: 12px;
         }}
     """

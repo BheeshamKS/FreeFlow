@@ -63,11 +63,11 @@ COMMON_TOPICS: Dict[str, Dict] = {
         "title": "Network Connection & Windows Firewall",
         "category": "NETWORK_FIREWALL",
         "icon": "🌐",
-        "summary": "Resolving connection drops, proxy issues, and Windows Defender / Firewall blocks.",
+        "summary": "Resolving connection drops, proxy issues, and outbound network blocks.",
         "steps": [
             "Verify your computer has an active internet connection.",
-            "Windows Defender / Firewall: Ensure Python and FreeFlow are allowed outbound HTTPS access.",
-            "Antivirus / VPN: If using a VPN or third-party antivirus, temporarily whitelist api.groq.com:443.",
+            "Firewall / Windows Defender: Ensure Python and FreeFlow are allowed outbound HTTPS access.",
+            "Antivirus / VPN: If using a VPN, proxy, or strict firewall, whitelist api.groq.com:443.",
             "DNS Resolution: Ensure your network can resolve api.groq.com.",
             "Click 'Test Connection' below to confirm connection to Groq's servers."
         ],
@@ -282,12 +282,12 @@ def diagnose_error(error_str: str, context: Optional[Dict[str, str]] = None) -> 
         title = "Network Connection / Firewall Blocked"
         summary = (
             "FreeFlow could not establish a connection to Groq's servers (api.groq.com:443). "
-            "On Windows, this is commonly caused by Windows Firewall, antivirus, or VPN blocking outbound traffic."
+            "This is typically caused by local firewall rules, proxy configuration, or network interruptions."
         )
         steps = [
             "Verify your computer has an active internet connection.",
-            "Windows Defender / Firewall: Ensure Python or FreeFlow is allowed through Windows Defender Firewall.",
-            "Antivirus / VPN: If using a VPN, corporate proxy, or third-party antivirus, temporarily whitelist api.groq.com:443.",
+            "Firewall / Windows Defender: Ensure Python or FreeFlow is allowed outbound HTTPS access.",
+            "Antivirus / VPN / Proxy: If using a VPN, corporate proxy, or third-party firewall, whitelist api.groq.com:443.",
             "DNS Resolution: Ensure your network can resolve api.groq.com.",
             "Click 'Test Connection' below to verify when connectivity is restored."
         ]

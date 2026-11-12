@@ -88,7 +88,7 @@ class StepPillButton(QPushButton):
                 }}
             """)
         elif self.is_completed:
-            self.setText(f"✓ {self.raw_label}")
+            self.setText(self.raw_label)
             self.setStyleSheet(f"""
                 QPushButton {{
                     background-color: {DARK_CARD};
@@ -102,7 +102,6 @@ class StepPillButton(QPushButton):
                 QPushButton:hover {{
                     background-color: {DARK_CARD_HOVER};
                     border-color: {DARK_CARD_BORDER_HOVER};
-                    color: #69f0ae;
                 }}
             """)
         else:
@@ -373,7 +372,7 @@ class OnboardingWizard(QDialog):
         # Button states
         self.btn_back.setVisible(self.current_step > 0)
         if self.current_step == 3:
-            self.btn_next.setText("Complete & Launch FreeFlow ✓")
+            self.btn_next.setText("Complete Setup")
             self.btn_skip.setVisible(False)
         else:
             self.btn_next.setText("Continue →")
@@ -451,7 +450,7 @@ class OnboardingWizard(QDialog):
     def _build_step_welcome(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(44, 32, 44, 28)
+        layout.setContentsMargins(32, 28, 32, 24)
         layout.setSpacing(18)
 
         # Brand Logo Mark Header
@@ -464,15 +463,15 @@ class OnboardingWizard(QDialog):
         # Title
         plat_title = "macOS" if is_macos() else ("Windows" if is_windows() else "Linux")
         t = QLabel(f"Voice-to-Text Dictation, Built for {plat_title}")
-        t.setStyleSheet(f"font-size: 22px; font-weight: 700; color: {TEXT_PRIMARY}; letter-spacing: -0.4px;")
+        t.setStyleSheet(f"font-size: 22px; font-weight: 600; color: {TEXT_PRIMARY};")
         layout.addWidget(t)
 
         sub = QLabel(
-            "FreeFlow brings effortless, instant voice dictation straight to your desktop, "
-            "powered by Groq's ultra-low latency Whisper Large v3 LPU inference."
+            "Voice dictation utility for Linux. Press your global shortcut, speak into your microphone, "
+            "and FreeFlow types the transcription directly into your active window."
         )
         sub.setWordWrap(True)
-        sub.setStyleSheet("font-size: 13px; color: #8a8f98; line-height: 1.5;")
+        sub.setStyleSheet(f"font-size: 13px; color: {TEXT_SECONDARY}; line-height: 1.5;")
         layout.addWidget(sub)
 
         # Comparison / Feature 2x2 Grid
@@ -485,8 +484,8 @@ class OnboardingWizard(QDialog):
         row1 = QHBoxLayout()
         row1.setSpacing(24)
         c1 = self._build_feature_item(
-            "Sub-Second Latency (~300ms)",
-            "Groq LPUs process your spoken audio in ~300ms, transcribing up to 10× faster than typical cloud speech APIs."
+            "Low Latency",
+            "Transcribes spoken audio via Groq Whisper Large v3, returning text in hundreds of milliseconds."
         )
         if is_macos():
             inj_desc = "Injects text straight into your cursor across any Mac application via native accessibility paste."
@@ -506,47 +505,18 @@ class OnboardingWizard(QDialog):
         row2 = QHBoxLayout()
         row2.setSpacing(24)
         c3 = self._build_feature_item(
-            "Zero GPU & Battery Drain",
-            "Unlike local Whisper models that heat up CPU/GPU and drain battery, FreeFlow is lightweight and instant."
+            "Minimal Resource Usage",
+            "Cloud inference offloads processing from your CPU and battery, keeping the desktop client fast and lightweight."
         )
         c4 = self._build_feature_item(
-            "100% Private Local History",
-            "Transcripts are stored locally on your device (~/.config/freeflow/history.json). Audio is never retained."
+            "Local & Private",
+            "Transcripts are saved locally on your device in ~/.config/freeflow/history.json. Audio is not retained after transcription."
         )
         row2.addWidget(c3)
         row2.addWidget(c4)
         grid_layout.addLayout(row2)
 
         layout.addWidget(grid_frame)
-
-        # In-page CTA button
-        cta_row = QHBoxLayout()
-        btn_welcome_cta = QPushButton("Get Started with Speech Engine →")
-        btn_welcome_cta.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_welcome_cta.setStyleSheet("""
-            QPushButton {
-                background-color: #10b981;
-                color: #022c22;
-                border: 1px solid #10b981;
-                border-radius: 8px;
-                padding: 10px 24px;
-                font-size: 13px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #059669;
-                border-color: #059669;
-                color: #ffffff;
-            }
-            QPushButton:pressed {
-                background-color: #047857;
-            }
-        """)
-        btn_welcome_cta.clicked.connect(self._on_next)
-        cta_row.addWidget(btn_welcome_cta)
-        cta_row.addStretch()
-        layout.addLayout(cta_row)
-
         layout.addStretch()
         return page
 
@@ -557,12 +527,12 @@ class OnboardingWizard(QDialog):
         l.setSpacing(4)
 
         h = QLabel(heading)
-        h.setStyleSheet("font-size: 13px; font-weight: 600; color: #10b981;")
+        h.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {PRIMARY_BLUE};")
         l.addWidget(h)
 
         b = QLabel(body)
         b.setWordWrap(True)
-        b.setStyleSheet("font-size: 12px; color: #8a8f98; line-height: 1.4;")
+        b.setStyleSheet(f"font-size: 12px; color: {TEXT_SECONDARY}; line-height: 1.4;")
         l.addWidget(b)
         return w
 
@@ -572,11 +542,11 @@ class OnboardingWizard(QDialog):
     def _build_step_engine(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(44, 32, 44, 28)
+        layout.setContentsMargins(32, 28, 32, 24)
         layout.setSpacing(18)
 
         t = QLabel("Connect Speech Engine")
-        t.setStyleSheet("font-size: 22px; font-weight: 700; color: #f4f4f6; letter-spacing: -0.4px;")
+        t.setStyleSheet(f"font-size: 22px; font-weight: 600; color: {TEXT_PRIMARY};")
         layout.addWidget(t)
 
         sub = QLabel(
@@ -584,7 +554,7 @@ class OnboardingWizard(QDialog):
             "Groq provides free developer keys with generous rate limits and requires no credit card."
         )
         sub.setWordWrap(True)
-        sub.setStyleSheet("font-size: 13px; color: #8a8f98; line-height: 1.5;")
+        sub.setStyleSheet(f"font-size: 13px; color: {TEXT_SECONDARY}; line-height: 1.5;")
         layout.addWidget(sub)
 
         # External Link Banner Card
@@ -597,9 +567,9 @@ class OnboardingWizard(QDialog):
         text_side = QVBoxLayout()
         text_side.setSpacing(3)
         l_title = QLabel("Need a Free Groq API Key?")
-        l_title.setStyleSheet("font-size: 13px; font-weight: 600; color: #f4f4f6;")
+        l_title.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {TEXT_PRIMARY};")
         l_desc = QLabel("Sign in to the Groq Console and generate a free API key in 30 seconds.")
-        l_desc.setStyleSheet("font-size: 12px; color: #8a8f98;")
+        l_desc.setStyleSheet(f"font-size: 12px; color: {TEXT_SECONDARY};")
         text_side.addWidget(l_title)
         text_side.addWidget(l_desc)
         lc_layout.addLayout(text_side)
@@ -607,26 +577,8 @@ class OnboardingWizard(QDialog):
         lc_layout.addStretch()
 
         btn_open_console = QPushButton("Open Groq Console")
+        btn_open_console.setObjectName("GhostAction")
         btn_open_console.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_open_console.setStyleSheet("""
-            QPushButton {
-                background-color: #14171f;
-                color: #34d399;
-                border: 1px solid #1e3328;
-                border-radius: 8px;
-                padding: 9px 18px;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #172c21;
-                border-color: #10b981;
-                color: #10b981;
-            }
-            QPushButton:pressed {
-                background-color: #0f1c15;
-            }
-        """)
         btn_open_console.clicked.connect(self._open_groq_console)
         lc_layout.addWidget(btn_open_console)
         layout.addWidget(link_card)
@@ -635,11 +587,11 @@ class OnboardingWizard(QDialog):
         input_card = QFrame()
         input_card.setObjectName("SurfaceCard")
         ic_layout = QVBoxLayout(input_card)
-        ic_layout.setContentsMargins(20, 18, 20, 18)
+        ic_layout.setContentsMargins(20, 16, 20, 16)
         ic_layout.setSpacing(12)
 
         lbl_input = QLabel("Enter your Groq API Key:")
-        lbl_input.setStyleSheet("font-size: 13px; font-weight: 500; color: #d0d6e0;")
+        lbl_input.setStyleSheet(f"font-size: 13px; font-weight: 500; color: {TEXT_PRIMARY};")
         ic_layout.addWidget(lbl_input)
 
         row_key = QHBoxLayout()
@@ -649,53 +601,18 @@ class OnboardingWizard(QDialog):
         self.input_api_key.setPlaceholderText("gsk_...")
         self.input_api_key.setText(self.config.groq_api_key)
         self.input_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.input_api_key.setFixedHeight(38)
+        self.input_api_key.setFixedHeight(36)
         row_key.addWidget(self.input_api_key)
 
         btn_toggle_eye = QPushButton("Show")
+        btn_toggle_eye.setObjectName("GhostAction")
         btn_toggle_eye.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_toggle_eye.setStyleSheet("""
-            QPushButton {
-                background-color: #14171f;
-                color: #8a8f98;
-                border: 1px solid #232836;
-                border-radius: 8px;
-                padding: 0 14px;
-                height: 38px;
-                font-size: 12px;
-                font-weight: 500;
-            }
-            QPushButton:hover {
-                background-color: #1c212c;
-                border-color: #3b4559;
-                color: #f4f4f6;
-            }
-        """)
         btn_toggle_eye.clicked.connect(self._toggle_key_visibility)
         row_key.addWidget(btn_toggle_eye)
 
         self.btn_test_key = QPushButton("Test Connection")
+        self.btn_test_key.setObjectName("PrimaryAction")
         self.btn_test_key.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_test_key.setStyleSheet("""
-            QPushButton {
-                background-color: #10b981;
-                color: #022c22;
-                border: 1px solid #10b981;
-                border-radius: 8px;
-                padding: 0 20px;
-                height: 38px;
-                font-size: 13px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #059669;
-                border-color: #059669;
-                color: #ffffff;
-            }
-            QPushButton:pressed {
-                background-color: #047857;
-            }
-        """)
         self.btn_test_key.clicked.connect(self._test_groq_key)
         row_key.addWidget(self.btn_test_key)
         ic_layout.addLayout(row_key)
@@ -723,24 +640,24 @@ class OnboardingWizard(QDialog):
         key = self.input_api_key.text().strip()
         if not key:
             self.lbl_key_status.setText("Please enter an API key first.")
-            self.lbl_key_status.setStyleSheet("color: #ef4444; font-size: 12px;")
+            self.lbl_key_status.setStyleSheet(f"color: {ACCENT_RED}; font-size: 12px;")
             return
 
         self.btn_test_key.setEnabled(False)
         self.btn_test_key.setText("Testing...")
         self.lbl_key_status.setText("Connecting to Groq API...")
-        self.lbl_key_status.setStyleSheet("color: #8a8f98; font-size: 12px;")
+        self.lbl_key_status.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 12px;")
         QApplication.processEvents()
 
         try:
             svc = GroqService(key)
             ok, msg = svc.test_connection()
             if ok:
-                self.lbl_key_status.setText("✓ Connected successfully! Whisper Large v3 is active.")
-                self.lbl_key_status.setStyleSheet("color: #10b981; font-weight: 600; font-size: 12px;")
+                self.lbl_key_status.setText("Connected successfully. Whisper Large v3 is active.")
+                self.lbl_key_status.setStyleSheet(f"color: {ACCENT_GREEN}; font-weight: 500; font-size: 12px;")
             else:
-                self.lbl_key_status.setText(f"✕ Connection failed: {msg}")
-                self.lbl_key_status.setStyleSheet("color: #ef4444; font-size: 12px;")
+                self.lbl_key_status.setText(f"Connection failed: {msg}")
+                self.lbl_key_status.setStyleSheet(f"color: {ACCENT_RED}; font-size: 12px;")
         finally:
             self.btn_test_key.setEnabled(True)
             self.btn_test_key.setText("Test Connection")
@@ -751,11 +668,11 @@ class OnboardingWizard(QDialog):
     def _build_step_shortcut(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(44, 32, 44, 28)
+        layout.setContentsMargins(32, 28, 32, 24)
         layout.setSpacing(18)
 
         t = QLabel("Choose Your Dictation Shortcut")
-        t.setStyleSheet("font-size: 22px; font-weight: 700; color: #f4f4f6; letter-spacing: -0.4px;")
+        t.setStyleSheet(f"font-size: 22px; font-weight: 600; color: {TEXT_PRIMARY};")
         layout.addWidget(t)
 
         sub = QLabel(
@@ -763,18 +680,18 @@ class OnboardingWizard(QDialog):
             "and automatically pastes the transcribed text into your active app."
         )
         sub.setWordWrap(True)
-        sub.setStyleSheet("font-size: 13px; color: #8a8f98; line-height: 1.5;")
+        sub.setStyleSheet(f"font-size: 13px; color: {TEXT_SECONDARY}; line-height: 1.5;")
         layout.addWidget(sub)
 
         # Shortcut Recorder Card
         hk_card = QFrame()
         hk_card.setObjectName("SurfaceCard")
         hk_layout = QVBoxLayout(hk_card)
-        hk_layout.setContentsMargins(20, 18, 20, 18)
+        hk_layout.setContentsMargins(20, 16, 20, 16)
         hk_layout.setSpacing(12)
 
         lbl_hk = QLabel("Global Keyboard Shortcut:")
-        lbl_hk.setStyleSheet("font-size: 13px; font-weight: 600; color: #f4f4f6;")
+        lbl_hk.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {TEXT_PRIMARY};")
         hk_layout.addWidget(lbl_hk)
 
         self.shortcut_widget = ShortcutRecorderWidget(
@@ -789,22 +706,22 @@ class OnboardingWizard(QDialog):
         mode_card = QFrame()
         mode_card.setObjectName("SurfaceCard")
         mc_layout = QVBoxLayout(mode_card)
-        mc_layout.setContentsMargins(20, 18, 20, 18)
+        mc_layout.setContentsMargins(20, 16, 20, 16)
         mc_layout.setSpacing(10)
 
         lbl_mode = QLabel("Interaction Behavior:")
-        lbl_mode.setStyleSheet("font-size: 13px; font-weight: 600; color: #f4f4f6;")
+        lbl_mode.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {TEXT_PRIMARY};")
         mc_layout.addWidget(lbl_mode)
 
         self.radio_toggle = QRadioButton("Toggle Mode (Recommended)")
         self.radio_toggle.setChecked(self.config.hotkey_mode != "hold")
-        t_sub = QLabel("    Tap your shortcut once to start speaking. Tap again to stop and inject.")
-        t_sub.setStyleSheet("color: #8a8f98; font-size: 11px; margin-bottom: 6px;")
+        t_sub = QLabel("Tap your shortcut once to start speaking. Tap again to stop and paste.")
+        t_sub.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 12px; margin-left: 24px; margin-bottom: 6px;")
 
         self.radio_hold = QRadioButton("Hold-to-Talk (Push to Talk)")
         self.radio_hold.setChecked(self.config.hotkey_mode == "hold")
-        h_sub = QLabel("    Hold down the shortcut while speaking. Release the keys to finish.")
-        h_sub.setStyleSheet("color: #8a8f98; font-size: 11px;")
+        h_sub = QLabel("Hold down the shortcut while speaking. Release the keys to finish.")
+        h_sub.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 12px; margin-left: 24px; margin-bottom: 6px;")
 
         self.bg_mode = QButtonGroup(self)
         self.bg_mode.addButton(self.radio_toggle)
@@ -816,7 +733,7 @@ class OnboardingWizard(QDialog):
         mc_layout.addWidget(h_sub)
 
         mc_layout.addSpacing(6)
-        self.chk_show_hud = QCheckBox("Show floating Wispr Flow waveform capsule during recording")
+        self.chk_show_hud = QCheckBox("Show floating HUD capsule during recording")
         self.chk_show_hud.setChecked(self.config.show_hud)
         mc_layout.addWidget(self.chk_show_hud)
 
@@ -830,22 +747,22 @@ class OnboardingWizard(QDialog):
     def _build_step_finish(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(44, 32, 44, 28)
+        layout.setContentsMargins(32, 28, 32, 24)
         layout.setSpacing(18)
 
         t = QLabel("Ready to Flow")
-        t.setStyleSheet("font-size: 22px; font-weight: 700; color: #f4f4f6; letter-spacing: -0.4px;")
+        t.setStyleSheet(f"font-size: 22px; font-weight: 600; color: {TEXT_PRIMARY};")
         layout.addWidget(t)
 
         sub = QLabel("Configure how FreeFlow runs in the background of your desktop environment:")
-        sub.setStyleSheet("font-size: 13px; color: #8a8f98;")
+        sub.setStyleSheet(f"font-size: 13px; color: {TEXT_SECONDARY};")
         layout.addWidget(sub)
 
         # Options Card
         pref_card = QFrame()
         pref_card.setObjectName("SurfaceCard")
         pc_layout = QVBoxLayout(pref_card)
-        pc_layout.setContentsMargins(20, 18, 20, 18)
+        pc_layout.setContentsMargins(20, 16, 20, 16)
         pc_layout.setSpacing(12)
 
         self.chk_autostart = QCheckBox("Start FreeFlow automatically on system login (recommended)")
@@ -867,28 +784,33 @@ class OnboardingWizard(QDialog):
         summary_card.setObjectName("SurfaceCard")
         sc_layout = QHBoxLayout(summary_card)
         sc_layout.setContentsMargins(20, 16, 20, 16)
-        sc_layout.setSpacing(20)
+        sc_layout.setSpacing(24)
 
         s1 = QVBoxLayout()
-        s1.addWidget(QLabel("SPEECH ENGINE"))
-        s1.itemAt(0).widget().setStyleSheet("font-size: 10px; font-weight: 600; color: #62666d; letter-spacing: 0.8px;")
-        s1.addWidget(QLabel("Groq Whisper Large v3"))
-        s1.itemAt(1).widget().setStyleSheet("font-size: 13px; font-weight: 600; color: #10b981;")
+        s1_lbl = QLabel("Speech engine")
+        s1_lbl.setStyleSheet(f"font-size: 11px; font-weight: 500; color: {TEXT_TERTIARY};")
+        s1.addWidget(s1_lbl)
+        s1_val = QLabel("Groq Whisper Large v3")
+        s1_val.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {TEXT_PRIMARY};")
+        s1.addWidget(s1_val)
         sc_layout.addLayout(s1)
 
         s2 = QVBoxLayout()
-        s2.addWidget(QLabel("GLOBAL SHORTCUT"))
-        s2.itemAt(0).widget().setStyleSheet("font-size: 10px; font-weight: 600; color: #62666d; letter-spacing: 0.8px;")
+        s2_lbl = QLabel("Global shortcut")
+        s2_lbl.setStyleSheet(f"font-size: 11px; font-weight: 500; color: {TEXT_TERTIARY};")
+        s2.addWidget(s2_lbl)
         self.lbl_summary_hk = QLabel(self.config.get_display_hotkey())
-        self.lbl_summary_hk.setStyleSheet("font-size: 13px; font-weight: 600; color: #f4f4f6;")
+        self.lbl_summary_hk.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {PRIMARY_BLUE};")
         s2.addWidget(self.lbl_summary_hk)
         sc_layout.addLayout(s2)
 
         s3 = QVBoxLayout()
-        s3.addWidget(QLabel("STORAGE"))
-        s3.itemAt(0).widget().setStyleSheet("font-size: 10px; font-weight: 600; color: #62666d; letter-spacing: 0.8px;")
-        s3.addWidget(QLabel("100% Local & Private"))
-        s3.itemAt(1).widget().setStyleSheet("font-size: 13px; font-weight: 600; color: #f4f4f6;")
+        s3_lbl = QLabel("Storage")
+        s3_lbl.setStyleSheet(f"font-size: 11px; font-weight: 500; color: {TEXT_TERTIARY};")
+        s3.addWidget(s3_lbl)
+        s3_val = QLabel("Local & Private")
+        s3_val.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {TEXT_PRIMARY};")
+        s3.addWidget(s3_val)
         sc_layout.addLayout(s3)
 
         layout.addWidget(summary_card)

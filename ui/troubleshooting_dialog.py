@@ -69,8 +69,8 @@ class TroubleshootingDialog(QDialog):
         self._initial_active_error = self.diagnostic if self.diagnostic.is_error else None
 
         self._update_window_title()
-        self.setMinimumSize(600, 680)
-        self.resize(650, 710)
+        self.setMinimumSize(700, 700)
+        self.resize(780, 740)
 
         assets_dir = Path(__file__).resolve().parent.parent / "assets"
         icon_path = assets_dir / "icon.png"
@@ -87,6 +87,12 @@ class TroubleshootingDialog(QDialog):
                 background: transparent;
                 border: none;
             }}
+            QScrollArea > QWidget > QWidget {{
+                background: transparent;
+            }}
+            QWidget#ContentWidget {{
+                background-color: {DARK_BACKGROUND};
+            }}
             QScrollBar:vertical {{
                 border: none;
                 background: {DARK_BACKGROUND};
@@ -100,16 +106,22 @@ class TroubleshootingDialog(QDialog):
             QScrollBar::handle:vertical:hover {{
                 background: {DARK_CARD_BORDER_HOVER};
             }}
-            QFrame.CardFrame {{
+            QFrame.CardFrame, QFrame[class="CardFrame"] {{
                 background-color: {DARK_CARD};
                 border: 1px solid {DARK_CARD_BORDER};
+                border-radius: 12px;
+                padding: 14px;
+            }}
+            QFrame#RecoveryCard {{
+                background-color: #0e1726;
+                border: 1px solid #1e3a5f;
                 border-radius: 12px;
                 padding: 14px;
             }}
             QLabel {{
                 color: {TEXT_PRIMARY};
             }}
-            QPushButton.TopicTab {{
+            QPushButton.TopicTab, QPushButton[class="TopicTab"] {{
                 background-color: {DARK_CARD};
                 color: {TEXT_SECONDARY};
                 border: 1px solid {DARK_CARD_BORDER};
@@ -118,12 +130,12 @@ class TroubleshootingDialog(QDialog):
                 font-size: 12px;
                 font-weight: 500;
             }}
-            QPushButton.TopicTab:hover {{
+            QPushButton.TopicTab:hover, QPushButton[class="TopicTab"]:hover {{
                 background-color: {DARK_CARD_HOVER};
                 color: {TEXT_PRIMARY};
                 border-color: {DARK_CARD_BORDER_HOVER};
             }}
-            QPushButton.TopicTabActive {{
+            QPushButton.TopicTabActive, QPushButton[class="TopicTabActive"] {{
                 background-color: #162438;
                 color: {PRIMARY_BLUE};
                 border: 1px solid {PRIMARY_BLUE};
@@ -132,7 +144,7 @@ class TroubleshootingDialog(QDialog):
                 font-size: 12px;
                 font-weight: 600;
             }}
-            QPushButton.ErrorTabActive {{
+            QPushButton.ErrorTabActive, QPushButton[class="ErrorTabActive"] {{
                 background-color: #3b1219;
                 color: #f87171;
                 border: 1px solid {ACCENT_RED};
@@ -141,7 +153,7 @@ class TroubleshootingDialog(QDialog):
                 font-size: 12px;
                 font-weight: 600;
             }}
-            QPushButton.PrimaryBtn {{
+            QPushButton.PrimaryBtn, QPushButton[class="PrimaryBtn"], QPushButton#PrimaryAction {{
                 background-color: {PRIMARY_BLUE};
                 color: #000000;
                 border: 1px solid {PRIMARY_BLUE};
@@ -150,12 +162,12 @@ class TroubleshootingDialog(QDialog):
                 font-size: 13px;
                 font-weight: 600;
             }}
-            QPushButton.PrimaryBtn:hover {{
+            QPushButton.PrimaryBtn:hover, QPushButton[class="PrimaryBtn"]:hover, QPushButton#PrimaryAction:hover {{
                 background-color: #7ec5ff;
                 border-color: #7ec5ff;
                 color: #000000;
             }}
-            QPushButton.SecondaryBtn {{
+            QPushButton.SecondaryBtn, QPushButton[class="SecondaryBtn"], QPushButton#GhostAction {{
                 background-color: {DARK_CARD};
                 color: {TEXT_PRIMARY};
                 border: 1px solid {DARK_CARD_BORDER};
@@ -164,12 +176,12 @@ class TroubleshootingDialog(QDialog):
                 font-size: 13px;
                 font-weight: 500;
             }}
-            QPushButton.SecondaryBtn:hover {{
+            QPushButton.SecondaryBtn:hover, QPushButton[class="SecondaryBtn"]:hover, QPushButton#GhostAction:hover {{
                 background-color: {DARK_CARD_HOVER};
                 border-color: {DARK_CARD_BORDER_HOVER};
                 color: {TEXT_PRIMARY};
             }}
-            QPushButton.GitHubBtn {{
+            QPushButton.GitHubBtn, QPushButton[class="GitHubBtn"] {{
                 background-color: {DARK_CARD};
                 color: {TEXT_PRIMARY};
                 border: 1px solid {DARK_CARD_BORDER};
@@ -178,22 +190,23 @@ class TroubleshootingDialog(QDialog):
                 font-size: 13px;
                 font-weight: 500;
             }}
-            QPushButton.GitHubBtn:hover {{
+            QPushButton.GitHubBtn:hover, QPushButton[class="GitHubBtn"]:hover {{
                 background-color: {DARK_CARD_HOVER};
                 border-color: {PRIMARY_BLUE};
             }}
-            QPushButton.SimulateBtn {{
-                background-color: #2d1522;
-                color: #f472b6;
-                border: 1px solid #831843;
+            QPushButton.SimulateBtn, QPushButton[class="SimulateBtn"] {{
+                background-color: {DARK_CARD};
+                color: {TEXT_SECONDARY};
+                border: 1px solid {DARK_CARD_BORDER};
                 border-radius: 8px;
-                padding: 8px 14px;
+                padding: 6px 12px;
                 font-size: 12px;
-                font-weight: 600;
+                font-weight: 500;
             }}
-            QPushButton.SimulateBtn:hover {{
-                background-color: #4c1d38;
-                border-color: #f472b6;
+            QPushButton.SimulateBtn:hover, QPushButton[class="SimulateBtn"]:hover {{
+                background-color: {DARK_CARD_HOVER};
+                border-color: {DARK_CARD_BORDER_HOVER};
+                color: {TEXT_PRIMARY};
             }}
             QTextEdit {{
                 background-color: {DARK_SURFACE};
@@ -229,7 +242,7 @@ class TroubleshootingDialog(QDialog):
 
         # If opened with an active error, show "Active Issue" pill first
         if self._initial_active_error is not None:
-            btn_active_err = QPushButton("⚠️ Active Issue")
+            btn_active_err = QPushButton("Active Issue")
             btn_active_err.setProperty("class", "ErrorTabActive")
             btn_active_err.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_active_err.clicked.connect(lambda: self._select_topic("active_error"))
@@ -238,11 +251,11 @@ class TroubleshootingDialog(QDialog):
 
         # Common Topics
         topic_labels = [
-            ("api_key", "🔑 API Key"),
-            ("connection", "🌐 Firewall & Network"),
-            ("microphone", "🎙️ Microphone"),
-            ("injection", "📋 Clipboard"),
-            ("rate_limit", "⏱️ Quotas")
+            ("api_key", "API Key"),
+            ("connection", "Network && Proxy"),
+            ("microphone", "Microphone"),
+            ("injection", "Clipboard"),
+            ("rate_limit", "Quotas")
         ]
         for key, label in topic_labels:
             btn = QPushButton(label)
@@ -255,7 +268,7 @@ class TroubleshootingDialog(QDialog):
         nav_layout.addStretch()
 
         # Simulate Error Flow Menu / Button
-        self.btn_simulate = QPushButton("🧪 Test Error Flow ▾")
+        self.btn_simulate = QPushButton("Test Diagnostics ▾")
         self.btn_simulate.setProperty("class", "SimulateBtn")
         self.btn_simulate.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_simulate.setToolTip("Test how the error notification and HUD capsule appear on demand.")
@@ -292,7 +305,9 @@ class TroubleshootingDialog(QDialog):
         # 3. Scrollable Content Area
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.content_widget = QWidget()
+        self.content_widget.setObjectName("ContentWidget")
         self.c_layout = QVBoxLayout(self.content_widget)
         self.c_layout.setContentsMargins(0, 0, 0, 0)
         self.c_layout.setSpacing(14)
@@ -300,44 +315,38 @@ class TroubleshootingDialog(QDialog):
         # Recovery Audio Card (Surfaced when recorded audio is cached from a failed/interrupted run)
         if self.recovery_audio_path and os.path.isfile(self.recovery_audio_path):
             self.recovery_card = QFrame()
-            self.recovery_card.setStyleSheet("""
-                QFrame {
-                    background-color: #062b1f;
-                    border: 1px solid #10b981;
-                    border-radius: 10px;
-                    padding: 14px;
-                }
-            """)
+            self.recovery_card.setObjectName("RecoveryCard")
             rec_layout = QVBoxLayout(self.recovery_card)
+            rec_layout.setContentsMargins(16, 16, 16, 16)
             rec_layout.setSpacing(10)
 
             mins, secs = divmod(int(self.recovery_audio_duration), 60)
             file_size_mb = os.path.getsize(self.recovery_audio_path) / (1024 * 1024)
             dur_str = f"{mins}m {secs:02d}s" if mins > 0 else f"{secs}s"
 
-            lbl_rec_title = QLabel(f"🎙️ Unsaved Audio Recovered ({dur_str} • {file_size_mb:.2f} MB)")
-            lbl_rec_title.setStyleSheet("font-size: 14px; font-weight: 700; color: #a7f3d0;")
+            lbl_rec_title = QLabel(f"Unsaved Audio Recovered ({dur_str} • {file_size_mb:.2f} MB)")
+            lbl_rec_title.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {TEXT_PRIMARY};")
             rec_layout.addWidget(lbl_rec_title)
 
             lbl_rec_desc = QLabel(
                 "Your last recorded speech was safely preserved. Once you review your connection, "
-                "API key, or settings, you can transcribe it immediately without talking again."
+                "API key, or settings, you can transcribe it immediately without speaking again."
             )
             lbl_rec_desc.setWordWrap(True)
-            lbl_rec_desc.setStyleSheet("font-size: 12px; color: #6ee7b7; line-height: 1.4;")
+            lbl_rec_desc.setStyleSheet(f"font-size: 12px; color: {TEXT_SECONDARY}; line-height: 1.4;")
             rec_layout.addWidget(lbl_rec_desc)
 
             btn_row = QHBoxLayout()
             btn_row.setSpacing(10)
 
-            self.btn_retry_transcribe = QPushButton("🔁 Retry Transcription with Saved Audio")
-            self.btn_retry_transcribe.setProperty("class", "PrimaryBtn")
+            self.btn_retry_transcribe = QPushButton("Retry Transcription with Saved Audio")
+            self.btn_retry_transcribe.setObjectName("PrimaryAction")
             self.btn_retry_transcribe.setCursor(Qt.CursorShape.PointingHandCursor)
             self.btn_retry_transcribe.clicked.connect(self._on_retry_transcribe_clicked)
             btn_row.addWidget(self.btn_retry_transcribe)
 
-            self.btn_export_audio = QPushButton("💾 Export Audio (.wav)...")
-            self.btn_export_audio.setProperty("class", "SecondaryBtn")
+            self.btn_export_audio = QPushButton("Export Audio (.wav)...")
+            self.btn_export_audio.setObjectName("GhostAction")
             self.btn_export_audio.setCursor(Qt.CursorShape.PointingHandCursor)
             self.btn_export_audio.clicked.connect(self._on_export_audio_clicked)
             btn_row.addWidget(self.btn_export_audio)
@@ -419,32 +428,19 @@ class TroubleshootingDialog(QDialog):
     def _refresh_content(self):
         """Render diagnostic title, steps, actions, and logs based on current selection."""
         # Header Styling
-        if self.diagnostic.is_error:
-            badge_bg = "#7f1d1d"
-            badge_border = "#ef4444"
-            icon_char = "⚠️"
-            if self.diagnostic.category in ("INVALID_API_KEY", "MODEL_ERROR"):
-                badge_bg = "#7c2d12"
-                badge_border = "#ea580c"
-                icon_char = "🔑"
-            elif self.diagnostic.category == "NETWORK_FIREWALL":
-                badge_bg = "#1e3a8a"
-                badge_border = "#3b82f6"
-                icon_char = "🌐"
-            elif self.diagnostic.category == "AUDIO_EMPTY":
-                badge_bg = "#064e3b"
-                badge_border = "#10b981"
-                icon_char = "🎙️"
-        else:
-            badge_bg = "#064e3b"
-            badge_border = "#10b981"
-            icon_char = "💡"
+        icon_char = "!" if self.diagnostic.is_error else "i"
+        badge_bg = "#261114" if self.diagnostic.is_error else DARK_CARD
+        badge_border = ACCENT_RED if self.diagnostic.is_error else DARK_CARD_BORDER
+        icon_color = ACCENT_RED if self.diagnostic.is_error else PRIMARY_BLUE
 
         self.icon_pill.setStyleSheet(f"""
             background-color: {badge_bg};
-            border: 1.5px solid {badge_border};
+            border: 1px solid {badge_border};
             border-radius: 22px;
-            font-size: 20px;
+            font-size: 16px;
+            font-weight: 700;
+            color: {icon_color};
+            font-family: 'JetBrains Mono', monospace;
         """)
         self.icon_pill.setText(icon_char)
         self.lbl_title.setText(self.diagnostic.title)
@@ -458,9 +454,9 @@ class TroubleshootingDialog(QDialog):
             elif item.layout():
                 self._clear_layout(item.layout())
 
-        header_title = "RECOMMENDED SOLUTIONS" if self.diagnostic.is_error else "STEP-BY-STEP INSTRUCTIONS"
+        header_title = "Recommended solutions" if self.diagnostic.is_error else "Step-by-step instructions"
         lbl_steps_header = QLabel(header_title)
-        lbl_steps_header.setStyleSheet("font-size: 11px; font-weight: 700; color: #10b981; letter-spacing: 0.5px;")
+        lbl_steps_header.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {PRIMARY_BLUE};")
         self.steps_layout.addWidget(lbl_steps_header)
 
         for i, step_text in enumerate(self.diagnostic.steps, 1):
@@ -470,19 +466,20 @@ class TroubleshootingDialog(QDialog):
             num_badge = QLabel(str(i))
             num_badge.setFixedSize(22, 22)
             num_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            num_badge.setStyleSheet("""
-                background-color: #1e293b;
-                color: #38bdf8;
-                border: 1px solid #334155;
+            num_badge.setStyleSheet(f"""
+                background-color: {DARK_CARD};
+                color: {PRIMARY_BLUE};
+                border: 1px solid {DARK_CARD_BORDER};
                 border-radius: 11px;
                 font-size: 11px;
-                font-weight: 700;
+                font-weight: 600;
+                font-family: 'JetBrains Mono', monospace;
             """)
             step_row.addWidget(num_badge, 0, Qt.AlignmentFlag.AlignTop)
 
             step_desc = QLabel(step_text)
             step_desc.setWordWrap(True)
-            step_desc.setStyleSheet("font-size: 13px; color: #e2e8f0; line-height: 1.4;")
+            step_desc.setStyleSheet(f"font-size: 13px; color: {TEXT_PRIMARY}; line-height: 1.4;")
             step_row.addWidget(step_desc, 1)
 
             self.steps_layout.addLayout(step_row)
@@ -495,8 +492,8 @@ class TroubleshootingDialog(QDialog):
             elif item.layout():
                 self._clear_layout(item.layout())
 
-        lbl_act_header = QLabel("QUICK ACTIONS")
-        lbl_act_header.setStyleSheet("font-size: 11px; font-weight: 700; color: #a855f7; letter-spacing: 0.5px;")
+        lbl_act_header = QLabel("Quick actions")
+        lbl_act_header.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {TEXT_TERTIARY};")
         self.act_layout.addWidget(lbl_act_header)
 
         btns_row = QHBoxLayout()
@@ -526,7 +523,7 @@ class TroubleshootingDialog(QDialog):
 
         self.lbl_test_result = QLabel("")
         self.lbl_test_result.setWordWrap(True)
-        self.lbl_test_result.setStyleSheet("font-size: 12px; color: #94a3b8;")
+        self.lbl_test_result.setStyleSheet(f"font-size: 12px; color: {TEXT_SECONDARY};")
         self.lbl_test_result.setVisible(False)
         self.act_layout.addWidget(self.lbl_test_result)
 
@@ -539,14 +536,14 @@ class TroubleshootingDialog(QDialog):
                 self._clear_layout(item.layout())
 
         tech_header_row = QHBoxLayout()
-        header_text = "TECHNICAL ERROR LOG" if self.diagnostic.is_error else "SYSTEM DIAGNOSTIC STATUS"
+        header_text = "Technical details" if self.diagnostic.is_error else "Diagnostic status"
         lbl_tech_header = QLabel(header_text)
-        lbl_tech_header.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748b; letter-spacing: 0.5px;")
+        lbl_tech_header.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {TEXT_TERTIARY};")
         tech_header_row.addWidget(lbl_tech_header)
         tech_header_row.addStretch()
 
         btn_copy_log = QPushButton("Copy Diagnostic Details")
-        btn_copy_log.setStyleSheet("background: transparent; color: #38bdf8; border: none; font-size: 12px; font-weight: 500;")
+        btn_copy_log.setStyleSheet(f"background: transparent; color: {PRIMARY_BLUE}; border: none; font-size: 12px; font-weight: 500;")
         btn_copy_log.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_copy_log.clicked.connect(self._copy_diagnostic_details)
         tech_header_row.addWidget(btn_copy_log)
@@ -558,9 +555,9 @@ class TroubleshootingDialog(QDialog):
         self.txt_error.setFixedHeight(85)
         display_err = self.diagnostic.sanitized_error or "System Status: Normal. No active runtime error recorded."
         if not self.diagnostic.is_error:
-            self.txt_error.setStyleSheet("background-color: #090a0d; color: #34d399; border: 1px solid #1e222d; font-family: monospace; font-size: 12px; padding: 8px;")
+            self.txt_error.setStyleSheet(f"background-color: {DARK_SURFACE}; color: {ACCENT_GREEN}; border: 1px solid {DARK_CARD_BORDER}; border-radius: 8px; font-family: 'JetBrains Mono', monospace; font-size: 12px; padding: 8px;")
         else:
-            self.txt_error.setStyleSheet("background-color: #090a0d; color: #f87171; border: 1px solid #1e222d; font-family: monospace; font-size: 12px; padding: 8px;")
+            self.txt_error.setStyleSheet(f"background-color: {DARK_SURFACE}; color: {ACCENT_RED}; border: 1px solid {DARK_CARD_BORDER}; border-radius: 8px; font-family: 'JetBrains Mono', monospace; font-size: 12px; padding: 8px;")
         self.txt_error.setPlainText(display_err)
         self.tech_layout.addWidget(self.txt_error)
 
@@ -592,8 +589,8 @@ class TroubleshootingDialog(QDialog):
         self.btn_live_test.setEnabled(False)
         self.btn_live_test.setText("Testing Connection...")
         self.lbl_test_result.setVisible(True)
-        self.lbl_test_result.setStyleSheet("font-size: 12px; color: #38bdf8;")
-        self.lbl_test_result.setText("Contacting api.groq.com:443...")
+        self.lbl_test_result.setStyleSheet(f"font-size: 12px; color: {PRIMARY_BLUE};")
+        self.lbl_test_result.setText("Connecting to api.groq.com:443...")
         QApplication.processEvents()
 
         key = self.config.groq_api_key.strip()
@@ -604,35 +601,35 @@ class TroubleshootingDialog(QDialog):
         self.btn_live_test.setText("Test Groq Connection")
 
         if ok:
-            self.lbl_test_result.setStyleSheet("font-size: 12px; color: #10b981; font-weight: 600;")
-            self.lbl_test_result.setText(f"✓ Success: {msg}")
+            self.lbl_test_result.setStyleSheet(f"font-size: 12px; color: {ACCENT_GREEN}; font-weight: 500;")
+            self.lbl_test_result.setText(f"Connected successfully: {msg}")
         else:
-            self.lbl_test_result.setStyleSheet("font-size: 12px; color: #f87171; font-weight: 500;")
-            self.lbl_test_result.setText(f"✕ Failed: {msg}")
+            self.lbl_test_result.setStyleSheet(f"font-size: 12px; color: {ACCENT_RED}; font-weight: 500;")
+            self.lbl_test_result.setText(f"Connection failed: {msg}")
 
     def _show_simulation_menu(self):
         """Surface menu allowing user to simulate different error scenarios for testing."""
         menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: #12151c;
-                color: #f1f5f9;
-                border: 1px solid #232836;
+        menu.setStyleSheet(f"""
+            QMenu {{
+                background-color: {DARK_CARD};
+                color: {TEXT_PRIMARY};
+                border: 1px solid {DARK_CARD_BORDER};
                 border-radius: 6px;
                 padding: 4px;
-            }
-            QMenu::item {
+            }}
+            QMenu::item {{
                 padding: 6px 14px;
                 border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #1e293b;
-                color: #38bdf8;
-            }
+            }}
+            QMenu::item:selected {{
+                background-color: {DARK_CARD_HOVER};
+                color: {PRIMARY_BLUE};
+            }}
         """)
 
         act_api = menu.addAction("Simulate: Invalid Groq API Key (401)")
-        act_net = menu.addAction("Simulate: Windows Firewall / Connection Drop")
+        act_net = menu.addAction("Simulate: Network Drop / Connection Timeout")
         act_mic = menu.addAction("Simulate: Microphone Silence / Capture Failure")
         act_rate = menu.addAction("Simulate: Groq Rate Limit (429)")
 
@@ -643,7 +640,7 @@ class TroubleshootingDialog(QDialog):
         if selected == act_api:
             err = "AuthenticationError: Error code: 401 - {'error': {'message': 'Invalid API Key', 'code': 'invalid_api_key'}}"
         elif selected == act_net:
-            err = "groq.APIConnectionError: Connection error. WinError 10060 - Outbound connection to api.groq.com:443 blocked by firewall."
+            err = "groq.APIConnectionError: Connection error. Outbound connection to api.groq.com:443 timed out or blocked by network proxy."
         elif selected == act_mic:
             err = "ValueError: Recorded audio file is empty (0 bytes received from microphone device)."
         elif selected == act_rate:
@@ -673,8 +670,8 @@ class TroubleshootingDialog(QDialog):
                 clipboard.setText(clip_text)
 
         self.lbl_test_result.setVisible(True)
-        self.lbl_test_result.setStyleSheet("font-size: 12px; color: #10b981;")
-        self.lbl_test_result.setText("✓ Diagnostic details copied to clipboard!")
+        self.lbl_test_result.setStyleSheet(f"font-size: 12px; color: {ACCENT_GREEN};")
+        self.lbl_test_result.setText("Diagnostic details copied to clipboard")
 
     def _open_github_issue(self):
         url = self.diagnostic.github_issue_url

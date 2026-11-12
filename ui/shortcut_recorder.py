@@ -7,6 +7,10 @@ and updates hotkey configuration with human-crafted, non-AI styling.
 
 import logging
 from typing import Optional, Tuple
+from core.theme import (
+    DARK_CARD, DARK_CARD_HOVER, DARK_CARD_BORDER,
+    PRIMARY_BLUE, ACCENT_RED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY
+)
 
 try:
     from PyQt6.QtCore import Qt, pyqtSignal, QTimer
@@ -108,21 +112,21 @@ class ShortcutRecorderWidget(QWidget):
         # Reset button
         self.btn_reset = QPushButton("Reset Default", self)
         self.btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_reset.setStyleSheet("""
-            QPushButton {
+        self.btn_reset.setStyleSheet(f"""
+            QPushButton {{
                 background-color: transparent;
-                color: #71717a;
-                border: 1px solid #1f232c;
+                color: {TEXT_TERTIARY};
+                border: 1px solid {DARK_CARD_BORDER};
                 border-radius: 6px;
                 padding: 6px 12px;
                 font-size: 11px;
                 font-weight: 500;
-            }
-            QPushButton:hover {
-                color: #e2e4e9;
-                border-color: #2e3544;
-                background-color: #14171f;
-            }
+            }}
+            QPushButton:hover {{
+                color: {TEXT_PRIMARY};
+                border-color: #3B3B48;
+                background-color: {DARK_CARD};
+            }}
         """)
         self.btn_reset.clicked.connect(self.reset_to_default)
         layout.addWidget(self.btn_reset)
@@ -140,38 +144,38 @@ class ShortcutRecorderWidget(QWidget):
 
     def _apply_normal_style(self):
         self.btn_record.setText("Record Shortcut")
-        self.btn_record.setStyleSheet("""
-            QPushButton {
-                background-color: #14171f;
-                color: #f4f4f6;
-                border: 1px solid #232836;
+        self.btn_record.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {DARK_CARD};
+                color: {TEXT_PRIMARY};
+                border: 1px solid {DARK_CARD_BORDER};
                 border-radius: 8px;
-                padding: 8px 18px;
+                padding: 8px 16px;
                 font-size: 12px;
                 font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #1c212c;
-                border-color: #3b4559;
-                color: #ffffff;
-            }
-            QPushButton:pressed {
-                background-color: #11131a;
-            }
+            }}
+            QPushButton:hover {{
+                background-color: {DARK_CARD_HOVER};
+                border-color: {PRIMARY_BLUE};
+                color: #FFFFFF;
+            }}
+            QPushButton:pressed {{
+                background-color: #121216;
+            }}
         """)
 
     def _apply_recording_style(self):
-        self.btn_record.setText("● Press Keys (Esc to cancel)...")
-        self.btn_record.setStyleSheet("""
-            QPushButton {
+        self.btn_record.setText("Press shortcut keys (Esc to cancel)...")
+        self.btn_record.setStyleSheet(f"""
+            QPushButton {{
                 background-color: #261114;
-                color: #ff6161;
-                border: 1.5px solid #ef4444;
+                color: {ACCENT_RED};
+                border: 1px solid {ACCENT_RED};
                 border-radius: 8px;
-                padding: 8px 18px;
+                padding: 8px 16px;
                 font-size: 12px;
                 font-weight: 600;
-            }
+            }}
         """)
 
     def _update_badges(self):
@@ -203,22 +207,22 @@ class ShortcutRecorderWidget(QWidget):
         for i, part in enumerate(parts):
             if i > 0:
                 plus = QLabel("+")
-                plus.setStyleSheet("color: #52525b; font-weight: bold; font-size: 12px;")
+                plus.setStyleSheet(f"color: {TEXT_TERTIARY}; font-weight: 600; font-size: 12px;")
                 self.badge_layout.addWidget(plus)
 
             cap = QLabel(part)
-            cap.setStyleSheet("""
-                QLabel {
-                    background-color: #14171f;
-                    color: #2dd4bf;
-                    border: 1px solid #232836;
-                    border-bottom: 2px solid #2f3547;
-                    border-radius: 6px;
-                    padding: 6px 12px;
+            cap.setStyleSheet(f"""
+                QLabel {{
+                    background-color: {DARK_CARD};
+                    color: {PRIMARY_BLUE};
+                    border: 1px solid {DARK_CARD_BORDER};
+                    border-bottom: 2px solid #3B3B48;
+                    border-radius: 4px;
+                    padding: 5px 10px;
                     font-size: 12px;
                     font-weight: 600;
                     font-family: 'JetBrains Mono', 'Ubuntu Mono', monospace;
-                }
+                }}
             """)
             self.badge_layout.addWidget(cap)
 
