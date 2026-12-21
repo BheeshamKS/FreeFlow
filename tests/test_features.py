@@ -720,5 +720,510 @@ class TestThemeAndFreeFlowPocketIntegration(unittest.TestCase):
         self.assertNotIn(".apk", content)
 
 
+class TestTranscriberFoundation(unittest.TestCase):
+    """Test transcriber interface, factory selection, error kinds, and Groq backend."""
+
+    def _make_audio(self, size=256):
+        import tempfile
+        fd, path = tempfile.mkstemp(suffix=".wav")
+        os.write(fd, b"RIFF" + b"\x00" * (size - 4))
+        os.close(fd)
+        self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
+        return path
+
+    def test_factory_default_is_groq(self):
+        from core.transcriber import create_transcriber, GroqTranscriber
+        t = create_transcriber(AppConfig(groq_api_key="gsk_test"))
+        self.assertIsInstance(t, GroqTranscriber)
+        self.assertEqual(t.model, "whisper-large-v3")
+        t.close()
+
+    def test_factory_unknown_engine_falls_back_to_groq(self):
+        from core.transcriber import create_transcriber, GroqTranscriber
+        for engine in ("", None, "something-else", "openai"):
+            with self.subTest(engine=engine):
+                t = create_transcriber(AppConfig(engine=engine, groq_api_key="gsk_test"))
+                self.assertIsInstance(t, GroqTranscriber)
+                t.close()
+
+    def test_factory_local_uses_local_transcriber(self):
+        import sys
+        import types
+        from unittest import mock
+        from core.transcriber import create_transcriber
+
+        captured = {}
+
+        class FakeLocalTranscriber:
+            def __init__(self, model_name=None, vad_filter=None, custom_vocabulary=None):
+                captured["model_name"] = model_name
+                captured["vad_filter"] = vad_filter
+                captured["custom_vocabulary"] = custom_vocabulary
+
+            def transcribe(self, audio_path, language=None, options=None):
+                return "local text"
+
+            def close(self):
+                pass
+
+        module = types.ModuleType("core.local_transcriber")
+        module.LocalTranscriber = FakeLocalTranscriber
+        cfg = AppConfig(engine="local", local_model="small", vad_filter=False, custom_vocabulary="React")
+        with mock.patch.dict(sys.modules, {"core.local_transcriber": module}):
+            transcriber = create_transcriber(cfg)
+
+        self.assertIsInstance(transcriber, FakeLocalTranscriber)
+        self.assertEqual(captured, {
+            "model_name": "small",
+            "vad_filter": False,
+            "custom_vocabulary": "React",
+        })
+
+    def test_factory_local_missing_faster_whisper_raises_model_missing(self):
+        import sys
+        from unittest import mock
+        from core.transcriber import create_transcriber, TranscriptionError
+
+        # Force the lazy import of core.local_transcriber to fail (not installed)
+        with mock.patch.dict(sys.modules):
+            sys.modules["core.local_transcriber"] = None
+            with self.assertRaises(TranscriptionError) as ctx:
+                create_transcriber(AppConfig(engine="local"))
+        self.assertEqual(ctx.exception.kind, "model_missing")
+        self.assertTrue(str(ctx.exception))
+
+    def test_factory_local_import_error_and_missing_model_map_to_model_missing(self):
+        import sys
+        import types
+        from unittest import mock
+        from core.transcriber import create_transcriber, TranscriptionError
+
+        class ImportFailingLocal:
+            def __init__(self, **kwargs):
+                raise ImportError("No module named 'faster_whisper'")
+
+        module = types.ModuleType("core.local_transcriber")
+        module.LocalTranscriber = ImportFailingLocal
+        with mock.patch.dict(sys.modules, {"core.local_transcriber": module}):
+            with self.assertRaises(TranscriptionError) as ctx:
+                create_transcriber(AppConfig(engine="local"))
+        self.assertEqual(ctx.exception.kind, "model_missing")
+
+        class NoModelLocal:
+            def __init__(self, **kwargs):
+                raise RuntimeError("No model downloaded for 'small'")
+
+        module.LocalTranscriber = NoModelLocal
+        with mock.patch.dict(sys.modules, {"core.local_transcriber": module}):
+            with self.assertRaises(TranscriptionError) as ctx:
+                create_transcriber(AppConfig(engine="local"))
+        self.assertEqual(ctx.exception.kind, "model_missing")
+
+    def test_factory_local_propagates_transcription_error_kind(self):
+        import sys
+        import types
+        from unittest import mock
+        from core.transcriber import create_transcriber, TranscriptionError
+
+        class FailingLocal:
+            def __init__(self, **kwargs):
+                raise TranscriptionError("Model files missing", kind="model_missing")
+
+        module = types.ModuleType("core.local_transcriber")
+        module.LocalTranscriber = FailingLocal
+        with mock.patch.dict(sys.modules, {"core.local_transcriber": module}):
+            with self.assertRaises(TranscriptionError) as ctx:
+                create_transcriber(AppConfig(engine="local"))
+        self.assertEqual(ctx.exception.kind, "model_missing")
+        self.assertEqual(str(ctx.exception), "Model files missing")
+
+    def test_transcription_error_kinds(self):
+        from core.transcriber import TranscriptionError, ERROR_KINDS
+        for kind in ERROR_KINDS:
+            err = TranscriptionError("msg", kind=kind)
+            self.assertEqual(err.kind, kind)
+            self.assertEqual(err.message, "msg")
+            self.assertEqual(str(err), "msg")
+        self.assertEqual(TranscriptionError("x").kind, "unknown")
+        self.assertEqual(TranscriptionError("x", kind="bogus").kind, "unknown")
+
+    def test_groq_transcriber_error_kind_mapping(self):
+        from unittest import mock
+        from core.transcriber import GroqTranscriber, TranscriptionError
+
+        path = self._make_audio()
+        transcriber = GroqTranscriber("gsk_test")
+
+        class AuthenticationError(Exception):
+            pass
+
+        class APIConnectionError(Exception):
+            pass
+
+        class FakeHTTPError(Exception):
+            def __init__(self, message, status_code):
+                super().__init__(message)
+                self.status_code = status_code
+
+        cases = [
+            (AuthenticationError("Invalid API Key"), "auth"),
+            (APIConnectionError("Connection error."), "network"),
+            (FakeHTTPError("Payload too large", 413), "too_large"),
+            (FakeHTTPError("The model whisper-x does not exist", 404), "model_missing"),
+            (ValueError("something unexpected"), "unknown"),
+        ]
+        for exc, expected_kind in cases:
+            with self.subTest(kind=expected_kind):
+                with mock.patch.object(transcriber._service, "transcribe", side_effect=exc):
+                    with self.assertRaises(TranscriptionError) as ctx:
+                        transcriber.transcribe(path)
+                self.assertEqual(ctx.exception.kind, expected_kind)
+                self.assertEqual(str(ctx.exception), str(exc))
+        transcriber.close()
+
+    def test_groq_transcriber_missing_key_and_too_large(self):
+        from core.transcriber import GroqTranscriber, TranscriptionError, GROQ_MAX_FILE_BYTES
+
+        path = self._make_audio()
+        with self.assertRaises(TranscriptionError) as ctx:
+            GroqTranscriber("").transcribe(path)
+        self.assertEqual(ctx.exception.kind, "auth")
+
+        os.truncate(path, GROQ_MAX_FILE_BYTES + 1)
+        with self.assertRaises(TranscriptionError) as ctx:
+            GroqTranscriber("gsk_test").transcribe(path)
+        self.assertEqual(ctx.exception.kind, "too_large")
+
+    def test_groq_transcriber_passes_custom_vocabulary_as_prompt(self):
+        path = self._make_audio()
+        from core.transcriber import GroqTranscriber
+
+        captured = {}
+
+        class FakeTranscriptions:
+            def create(self, **kwargs):
+                captured.clear()
+                captured.update(kwargs)
+                return "  hello world  "
+
+        class FakeAudio:
+            transcriptions = FakeTranscriptions()
+
+        class FakeClient:
+            audio = FakeAudio()
+
+        transcriber = GroqTranscriber(
+            "gsk_test", model="whisper-large-v3", custom_vocabulary="React, Supabase"
+        )
+        transcriber._service._client = FakeClient()
+
+        text = transcriber.transcribe(path, language="en")
+        self.assertEqual(text, "hello world")
+        self.assertEqual(captured["prompt"], "React, Supabase")
+        self.assertEqual(captured["language"], "en")
+        self.assertEqual(captured["model"], "whisper-large-v3")
+
+        transcriber.transcribe(path)
+        self.assertEqual(captured["prompt"], "React, Supabase")
+        self.assertNotIn("language", captured)
+        transcriber.close()
+
+    def test_groq_worker_propagates_error_kind(self):
+        from core.groq_client import GroqWorker
+        from core.transcriber import Transcriber, TranscriptionError
+
+        class FailingTranscriber(Transcriber):
+            def transcribe(self, audio_path, language=None, options=None):
+                raise TranscriptionError("Invalid API key", kind="auth")
+
+        worker = GroqWorker(AppConfig(), "audio.wav", transcriber=FailingTranscriber())
+        errors, statuses = [], []
+        worker.error.connect(errors.append)
+        worker.status_changed.connect(statuses.append)
+        worker.run()
+
+        self.assertEqual(errors, ["Invalid API key"])
+        self.assertEqual(worker.error_kind, "auth")
+        self.assertIn("error", statuses)
+
+    def test_groq_worker_applies_cleanup_only_when_enabled(self):
+        from core.groq_client import GroqWorker
+        from core.transcriber import Transcriber
+
+        class MockTranscriber(Transcriber):
+            def transcribe(self, audio_path, language=None, options=None):
+                return "um, hello world."
+
+        for enabled, expected in ((True, "Hello world."), (False, "um, hello world.")):
+            with self.subTest(enabled=enabled):
+                worker = GroqWorker(
+                    AppConfig(cleanup_enabled=enabled), "a.wav", transcriber=MockTranscriber()
+                )
+                output = []
+                worker.completed.connect(output.append)
+                worker.run()
+                self.assertEqual(output, [expected])
+
+
+class TestTranscriberConfig(unittest.TestCase):
+    """Test new config fields, old config compatibility, and roundtrip persistence."""
+
+    def test_config_new_field_defaults(self):
+        cfg = AppConfig()
+        self.assertEqual(cfg.engine, "groq")
+        self.assertEqual(cfg.local_model, "")
+        self.assertTrue(cfg.vad_filter)
+        self.assertTrue(cfg.fallback_enabled)
+        self.assertEqual(cfg.output_style, "native")
+        self.assertEqual(cfg.custom_vocabulary, "")
+        self.assertEqual(cfg.retranscribe_hotkey, "alt+shift+r")
+        self.assertEqual(cfg.recording_retention_hours, 24)
+        self.assertFalse(cfg.cleanup_enabled)
+
+    def test_old_config_file_without_new_keys_loads(self):
+        import tempfile
+        from PyQt6.QtCore import QSettings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            s = QSettings(os.path.join(tmp, "old.ini"), QSettings.Format.IniFormat)
+            s.setValue("transcription_model", "whisper-large-v3-turbo")
+            s.setValue("hotkey_key", "KEY_SPACE")
+            s.setValue("format_text", "true")
+            s.setValue("cleanup_enabled", "false")
+            s.sync()
+            cfg = AppConfig.load(settings=s)
+
+        self.assertEqual(cfg.transcription_model, "whisper-large-v3-turbo")
+        self.assertEqual(cfg.hotkey_key, "KEY_SPACE")
+        self.assertTrue(cfg.format_text)
+        self.assertEqual(cfg.engine, "groq")
+        self.assertEqual(cfg.local_model, "")
+        self.assertTrue(cfg.vad_filter)
+        self.assertTrue(cfg.fallback_enabled)
+        self.assertEqual(cfg.output_style, "native")
+        self.assertEqual(cfg.custom_vocabulary, "")
+        self.assertEqual(cfg.retranscribe_hotkey, "alt+shift+r")
+        self.assertEqual(cfg.recording_retention_hours, 24)
+        self.assertFalse(cfg.cleanup_enabled)
+
+    def test_config_new_fields_roundtrip(self):
+        import tempfile
+        from PyQt6.QtCore import QSettings
+
+        cfg = AppConfig(
+            engine="local",
+            local_model="small",
+            vad_filter=False,
+            fallback_enabled=False,
+            output_style="roman_urdu",
+            custom_vocabulary="React, Supabase",
+            retranscribe_hotkey="ctrl+shift+r",
+            recording_retention_hours=48,
+            cleanup_enabled=True,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = os.path.join(tmp, "new.ini")
+            s = QSettings(ini, QSettings.Format.IniFormat)
+            cfg.save(settings=s)
+            s.sync()
+            loaded = AppConfig.load(settings=QSettings(ini, QSettings.Format.IniFormat))
+
+        self.assertEqual(loaded.engine, "local")
+        self.assertEqual(loaded.local_model, "small")
+        self.assertFalse(loaded.vad_filter)
+        self.assertFalse(loaded.fallback_enabled)
+        self.assertEqual(loaded.output_style, "roman_urdu")
+        self.assertEqual(loaded.custom_vocabulary, "React, Supabase")
+        self.assertEqual(loaded.retranscribe_hotkey, "ctrl+shift+r")
+        self.assertEqual(loaded.recording_retention_hours, 48)
+        self.assertTrue(loaded.cleanup_enabled)
+
+
+class TestLightCleanup(unittest.TestCase):
+    """Test the pure clean_text helper."""
+
+    def test_clean_text_cases(self):
+        from core.cleanup import clean_text
+
+        cases = {
+            "": "",
+            "   ": "",
+            "um": "",
+            "Um, hello world.": "Hello world.",
+            "I was, uh, thinking about it.": "I was thinking about it.",
+            "Hello, uh, world.": "Hello world.",
+            "Hello there, um.": "Hello there.",
+            "hello. how are you? i am fine!": "Hello. How are you? I am fine!",
+            "i think i'm right.": "I think I'm right.",
+            "The umbrella is under the table.": "The umbrella is under the table.",
+            "Um, uh, okay.": "Okay.",
+            "uh-huh, yes.": "Uh-huh, yes.",
+            "This is UM fine, uh, really.": "This is fine really.",
+            "Um... I think uh we should go.": "I think we should go.",
+            "hello, um, world.": "Hello world.",
+            "No fillers here.": "No fillers here.",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(clean_text(raw), expected)
+
+
+class TestTranscriberControllerPath(unittest.TestCase):
+    """Test the app controller path end to end with a mock backend."""
+
+    class _Hud:
+        def __init__(self):
+            self.states = []
+            self.errors = []
+
+        def set_state(self, state, message=None):
+            self.states.append((state, message))
+
+        def set_error(self, message, error_details="", recovery_available=False):
+            self.errors.append((message, error_details, recovery_available))
+
+    class _Tray:
+        def __init__(self):
+            self.states = []
+            self.notified = []
+
+        def set_state(self, state):
+            self.states.append(state)
+
+        def notify_error(self, message):
+            self.notified.append(message)
+
+        def notify_info(self, *args, **kwargs):
+            pass
+
+        def notify_warning(self, *args, **kwargs):
+            pass
+
+        def set_recovery_audio_available(self, available, duration=0.0):
+            pass
+
+    class _Window:
+        def __init__(self):
+            self.states = []
+
+        def set_app_state(self, state):
+            self.states.append(state)
+
+        def set_recovery_audio_available(self, available, duration=0.0):
+            pass
+
+    class _Injector:
+        def __init__(self, action="copied_to_clipboard"):
+            self.texts = []
+            self.action = action
+
+        def inject_or_clipboard(self, text):
+            self.texts.append(text)
+            return True, self.action
+
+    class _History:
+        def __init__(self):
+            self.entries = []
+
+        def add_entry(self, text, duration):
+            self.entries.append((text, duration))
+
+    def _make_controller(self, config):
+        from app import FreeFlowApplication
+
+        controller = FreeFlowApplication.__new__(FreeFlowApplication)
+        controller.config = config
+        controller.history = self._History()
+        controller.injector = self._Injector()
+        controller.hud = self._Hud()
+        controller.tray = self._Tray()
+        controller.main_window = self._Window()
+        controller._transcriber = None
+        controller._current_groq_worker = None
+        controller._recovery_audio_path = None
+        controller._recovery_audio_duration = 0.0
+        controller._recovery_audio_available = False
+        controller._last_error = None
+        return controller
+
+    def test_controller_end_to_end_with_mock_backend(self):
+        import tempfile
+        from unittest import mock
+        from core.transcriber import Transcriber
+
+        calls = {}
+
+        class MockTranscriber(Transcriber):
+            def transcribe(self, audio_path, language=None, options=None):
+                calls["audio"] = audio_path
+                return "um, hello world."
+
+            def close(self):
+                calls["closed"] = True
+
+        controller = self._make_controller(
+            AppConfig(engine="groq", groq_api_key="gsk_test", cleanup_enabled=True)
+        )
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            f.write(b"RIFF" + b"\x00" * 200)
+            audio_path = f.name
+        self.addCleanup(lambda: os.path.exists(audio_path) and os.unlink(audio_path))
+
+        with mock.patch("app.create_transcriber", return_value=MockTranscriber()) as factory, \
+             mock.patch("app.GroqWorker.start", lambda self: self.run()):
+            controller._start_transcription(audio_path, 1.5)
+
+        factory.assert_called_once_with(controller.config)
+        self.assertEqual(calls["audio"], audio_path)
+        self.assertEqual(controller.history.entries, [("Hello world.", 1.5)])
+        self.assertEqual(controller.injector.texts, ["Hello world."])
+        self.assertEqual(controller.hud.states[-1][0], "done")
+
+    def test_controller_local_missing_model_reports_error_without_crashing(self):
+        from unittest import mock
+        from core.transcriber import TranscriptionError
+
+        controller = self._make_controller(AppConfig(engine="local"))
+        with mock.patch(
+            "app.create_transcriber",
+            side_effect=TranscriptionError("Offline engine is not installed.", kind="model_missing"),
+        ):
+            controller._start_transcription("missing.wav", 1.0)
+
+        self.assertTrue(controller.hud.errors)
+        self.assertIn("Offline engine is not installed.", controller.hud.errors[0][1])
+        self.assertEqual(controller.main_window.states[-1], "ready")
+
+    def test_controller_caches_and_resets_transcriber(self):
+        import tempfile
+        from unittest import mock
+        from core.transcriber import Transcriber
+
+        closed = []
+
+        class MockTranscriber(Transcriber):
+            def transcribe(self, audio_path, language=None, options=None):
+                return "cached"
+
+            def close(self):
+                closed.append(True)
+
+        controller = self._make_controller(AppConfig(groq_api_key="gsk_test"))
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            f.write(b"RIFF" + b"\x00" * 200)
+            audio_path = f.name
+        self.addCleanup(lambda: os.path.exists(audio_path) and os.unlink(audio_path))
+
+        mock_backend = MockTranscriber()
+        with mock.patch("app.create_transcriber", return_value=mock_backend) as factory, \
+             mock.patch("app.GroqWorker.start", lambda self: self.run()):
+            controller._start_transcription(audio_path, 1.0)
+            controller._start_transcription(audio_path, 1.0)
+            self.assertEqual(factory.call_count, 1)
+            controller._reset_transcriber()
+            self.assertEqual(closed, [True])
+            self.assertIsNone(controller._transcriber)
+
+
 if __name__ == "__main__":
     unittest.main()
