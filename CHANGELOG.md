@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Offline Engine Settings UI**: New Engine, Models, Output and Recording sections in Preferences and the Hub settings page.
+  - Engine selection between Groq (cloud) and Offline (local models), with a plain hardware recommendation reason line and fallback/VAD toggles.
+  - Model manager with one row per model, size, one Recommended badge, quiet status, one action button (Download, Cancel, Select, Delete), a slim in-row progress bar with percentage, and the models folder path.
+  - Output style selector (Native script, Roman Urdu, Hinglish) with the active conversion method line and a custom vocabulary field.
+  - Recording section with the retranscribe hotkey recorder, retention hours, light cleanup toggle and a Test Speed action with its result line.
+- **Onboarding Engine Choice**: After the welcome step, two equal cards choose between Groq (needs API key) and Offline (download a model). The offline step shows the recommended model and size and lets the user pick another. The Groq path is unchanged.
+- **HUD Saved and Fallback Hints**: Added the saved-recording retry hint, no-recording hint and offline fallback hint using the existing capsule size, typography and animation. Window flags, caption matching, positioning and focus behavior are unchanged.
+- **Theme Tokens**: Added spacing, radius, type scale and interactive state tokens plus styles for tabs, group boxes, model rows, recommended badges, status labels and progress bars.
+
+### Changed
+- **Preferences Dialog Styling**: The Preferences dialog now uses the shared FreeFlow stylesheet, escaped tab mnemonics and a resizable layout with scrollable new tabs.
+
+---
+
 ## [1.2.4] - 2026-12-21
 
 ### Fixed
