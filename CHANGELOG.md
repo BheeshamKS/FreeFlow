@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Transcriber Interface (`core/transcriber.py`)**: Shared `Transcriber` base class, typed `TranscriptionError` with kinds (`network`, `auth`, `too_large`, `model_missing`, `unknown`), `GroqTranscriber` backend using the existing Groq logic, and a `create_transcriber(config)` factory. Unknown or missing `engine` values fall back to Groq; missing offline engine or model raises `kind="model_missing"` instead of crashing the app.
 - **Optional Light Cleanup (`core/cleanup.py`)**: Dependency-free `clean_text()` removes `um` / `uh` fillers and fixes basic sentence capitalization when `cleanup_enabled` is on (default off).
 - **New Config Fields**: `engine`, `local_model`, `vad_filter`, `fallback_enabled`, `output_style`, `custom_vocabulary`, `retranscribe_hotkey`, `recording_retention_hours`, and `cleanup_enabled`, all with safe defaults so old config files still load.
+- **Offline Engine Core (faster-whisper backend)**:
+  - Model catalog in `core/models.py` (tier, Hugging Face repo id, int8 size, hardware note, languages, English-only flag) with all tunable thresholds in one constants block.
+  - Hardware detection (`detect_hardware`) with CPU cores, total RAM and a verified CUDA probe in a worker thread with a timeout. Failed, timed out or unsupported GPUs fall back to CPU with a plain reason.
+  - Table-driven `recommend_model` with language rules that win over hardware. Medium is a manual choice only; low RAM picks base or tiny with a note.
+  - Download manager (`core/download_manager.py`) with per-model state machine (not downloaded, downloading with progress, ready, error, cancelled), disk space check, cancel, delete, partial download cleanup, and injectable downloader. Downloads only start from an explicit user action.
+  - Local transcriber (`core/local_transcriber.py`) with lazy `faster-whisper` import, warm model kept loaded, `vad_filter`, `initial_prompt` custom vocabulary and language pass-through. Raises `model_missing` when `faster-whisper` is absent or the model is not downloaded.
+  - Speed test (`core/speed_test.py`) with a generated 5-second clip and a warning that suggests the next smaller model when the model is too slow. It never changes the selection.
+  - Fallback decision helper (`core/fallback.py`) for network, auth and too-large Groq errors when fallback is enabled and a local model is ready.
+  - Models are stored in `~/.cache/freeflow/models` (`$XDG_CACHE_HOME/freeflow/models`).
+- **Dependency check on Python 3.14**: `pip install faster-whisper` installs cleanly on Python 3.14.10 (`faster-whisper 1.2.1`, `ctranslate2 4.9.4` cp314 wheel, `onnxruntime 1.32.0` cp314 wheel). The offline engine stays an optional dependency and is not added to `requirements.txt`.
 
 ### Changed
 - **App Transcription Path**: `app.py` now obtains its backend through `create_transcriber(config)` and caches it until settings change; `GroqWorker` accepts the shared transcriber while keeping its existing signals and recovery buffer. Custom vocabulary is passed as the Groq transcription `prompt` when the Groq backend is active.
