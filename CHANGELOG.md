@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Roman Urdu / Hinglish Output**: New `core/romanize.py` rule converter and `core/convert.py` wrapper. It turns Devanagari and Urdu script into Latin-script Roman Urdu or Hinglish, keeps English loanwords in English, and uses a Groq Llama model when an API key is set. It falls back to the rules if the Groq call fails, so a dictation never fails.
+- **Golden Tests**: `tests/golden/roman_urdu.json` and `tests/golden/hinglish.json` cover 48 realistic sentences for the rules path.
+
+### Changed
+- **Documentation**: README notes that Hindi/Urdu mode for Pakistani Urdu speech is untested on real audio and needs a `small` or larger model.
+
+---
+
 ## [1.2.4] - 2026-12-21
 
 ### Fixed
