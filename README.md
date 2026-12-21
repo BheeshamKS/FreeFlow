@@ -29,6 +29,9 @@ FreeFlow is a high-speed, native voice-to-text dictation application.
 - **Microphone Selection**: Choose any physical, USB, Bluetooth, or virtual input device directly in Preferences with real-time hardware scanning.
 - **Automated Self-Updating**: Automatically checks GitHub Releases on startup with Auto-Update and Ask Before Updating modes—never requires manual re-downloading.
 - **Minimalist HUD**: Floating waveform capsule with real-time audio visualization while speaking.
+- **Optional Offline Engine**: Groq works out of the box. Install `faster-whisper` to use local Whisper models, with a hardware-based model recommendation, model download manager and automatic local fallback after a Groq network, auth or too-large error.
+- **Long Recording Safety**: Recordings stream to disk while you speak. Failed transcriptions keep the audio, and `Alt+Shift+R` retries the saved recording. Large Groq uploads are encoded to FLAC and split under the 25 MB limit.
+- **Roman Urdu / Hinglish Output**: Choose Native script, Roman Urdu or Hinglish in Preferences. Conversion uses Groq when an API key is set, and offline rules otherwise.
 - **Private & Lightweight**: 0% idle CPU usage and 100% private local history stored on your device.
 
 ---
@@ -125,6 +128,18 @@ macOS requires Accessibility permissions for global shortcut detection and text 
 
 ### Windows
 Runs out of the box with standard user permissions. Windows 11 on ARM is supported via built-in x64 emulation.
+
+### Offline Engine (Optional)
+FreeFlow runs with Groq only and needs no extra packages. To use local models, install the optional engine in the project virtual environment:
+
+```bash
+.venv/bin/pip install faster-whisper
+```
+
+Open Preferences -> Engine, pick Offline (local models), and download the recommended model. Models live in `~/.cache/freeflow/models`. Downloads start only when you click Download. On this machine the app detects CPU cores, RAM and CUDA support, and recommends `small.en` (or `small` for Urdu/Hinglish). Keep `small` or larger for Roman Urdu and Hinglish output.
+
+### Long Recording Safety and Retry
+While you record, audio streams to `~/.cache/freeflow/last_recording.wav` (owner-only permissions). If a transcription fails, the file is kept and the HUD shows `Saved. Alt+Shift+R to retry`. Press the retranscribe hotkey (`Alt+Shift+R` by default) to send the saved audio through the current engine. If fallback is enabled and a local model is ready, a Groq network, auth or too-large error runs the local model and the HUD shows `Using offline model`.
 
 ### Roman Urdu / Hinglish Output
 FreeFlow can type Pakistani Urdu and Hinglish in Latin letters (WhatsApp style) with the **Output style** setting (Native script / Roman Urdu / Hinglish). With a Groq API key, a Groq Llama model converts the transcript. Without a key, a built-in rule converter changes Devanagari to Latin script.

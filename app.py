@@ -37,7 +37,7 @@ logger = logging.getLogger("FreeFlow.App")
 
 # Ensure PyQt6 is available
 try:
-    from PyQt6.QtCore import Qt, QTimer, QObject
+    from PyQt6.QtCore import Qt, QTimer, QObject, QThread, pyqtSignal
     from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import QApplication, QMessageBox
 except ImportError:
@@ -47,6 +47,7 @@ except ImportError:
 from core import recording_store
 from core.autostart import ensure_desktop_launcher
 from core.config import AppConfig
+from core.convert import convert_text, transcription_language
 from core.groq_client import GroqWorker
 from core.transcriber import Transcriber, TranscriptionError, create_transcriber
 from core.history import HistoryManager
@@ -64,6 +65,26 @@ from ui.main_window import MainWindow
 from ui.onboarding import OnboardingWizard
 from ui.tray import SystemTrayController
 from ui.troubleshooting_dialog import TroubleshootingDialog
+
+
+class LocalFallbackWorker(QThread):
+    """Background worker that transcribes a saved recording with the local model."""
+
+    completed = pyqtSignal(str)
+    error = pyqtSignal(str)
+
+    def __init__(self, transcriber, audio_path: str, language: Optional[str] = None, parent=None):
+        super().__init__(parent)
+        self.transcriber = transcriber
+        self.audio_path = audio_path
+        self.language = language
+
+    def run(self):
+        try:
+            text = self.transcriber.transcribe(self.audio_path, language=self.language)
+            self.completed.emit(text or "")
+        except Exception as e:
+            self.error.emit(str(e) or type(e).__name__)
 
 
 class FreeFlowApplication(QObject):
@@ -142,6 +163,9 @@ class FreeFlowApplication(QObject):
         self._current_groq_worker: Optional[GroqWorker] = None
         self._transcriber: Optional[Transcriber] = None
         self._current_retranscribe_worker: Optional[RetranscribeWorker] = None
+        self._local_fallback_transcriber = None
+        self._current_fallback_worker: Optional[LocalFallbackWorker] = None
+        self._fallback_active = False
 
         # 6. Wire Signals
         self._connect_signals()
@@ -339,7 +363,12 @@ class FreeFlowApplication(QObject):
             self._on_groq_error(str(e))
             return
 
-        self._current_groq_worker = GroqWorker(self.config, audio_path, transcriber=transcriber)
+        self._current_groq_worker = GroqWorker(
+            self.config,
+            audio_path,
+            transcriber=transcriber,
+            language=transcription_language(self.config.output_style),
+        )
         self._current_groq_worker.status_changed.connect(self._on_groq_status_changed)
         self._current_groq_worker.completed.connect(lambda text: self._on_transcription_completed(text, duration))
         self._current_groq_worker.error.connect(self._on_groq_error)
@@ -360,6 +389,16 @@ class FreeFlowApplication(QObject):
             self.tray.set_state("ready")
             self.main_window.set_app_state("ready")
             return
+
+        # Convert native script to Roman Urdu / Hinglish when requested
+        style = getattr(self.config, "output_style", "native")
+        try:
+            converted, method = convert_text(finalized_text, style, self.config)
+            if isinstance(converted, str):
+                finalized_text = converted
+            logger.info(f"Output style '{style}' handled by {method}.")
+        except Exception as e:
+            logger.warning(f"Text conversion failed ({e}); using raw text.")
 
         # Mark recovery audio as successfully transcribed and delete the saved recording
         self._set_recovery_state(False)
@@ -395,7 +434,101 @@ class FreeFlowApplication(QObject):
             if self.config.show_hud:
                 self.hud.set_state("done", message="Done")
 
-    def _on_groq_error(self, error_message: str):
+    def _local_ready(self) -> bool:
+        """True when faster-whisper is importable and the selected local model is downloaded."""
+        try:
+            config = getattr(self, "config", None)
+            model_name = str(getattr(config, "local_model", "") or "").strip()
+            if not model_name:
+                return False
+            import importlib.util
+            if importlib.util.find_spec("faster_whisper") is None:
+                return False
+            from core.models import is_model_downloaded
+            return bool(is_model_downloaded(model_name))
+        except Exception:
+            return False
+
+    def _try_offline_fallback(self, error_message: str) -> bool:
+        """Start local transcription after a Groq network/auth/too-large error."""
+        if getattr(self, "_fallback_active", False):
+            return False
+        engine = str(getattr(self.config, "engine", "groq") or "groq").strip().lower()
+        if engine == "local":
+            return False
+
+        audio_path = None
+        recovery_path = getattr(self, "_recovery_audio_path", None)
+        if recovery_path and os.path.isfile(recovery_path):
+            audio_path = recovery_path
+        else:
+            try:
+                saved_path = recording_store.last_recording_path()
+                if os.path.isfile(saved_path):
+                    audio_path = str(saved_path)
+            except Exception:
+                audio_path = None
+        if not audio_path:
+            return False
+
+        try:
+            from core.fallback import should_fall_back
+            raw_error = error_message or getattr(self, "_last_error", "")
+            if not should_fall_back(raw_error, self.config, self._local_ready()):
+                return False
+        except Exception as e:
+            logger.debug(f"Fallback decision skipped: {e}")
+            return False
+
+        try:
+            transcriber = getattr(self, "_local_fallback_transcriber", None)
+            if transcriber is None:
+                from core.local_transcriber import LocalTranscriber
+                transcriber = LocalTranscriber(
+                    model_name=getattr(self.config, "local_model", ""),
+                    vad_filter=getattr(self.config, "vad_filter", True),
+                    custom_vocabulary=getattr(self.config, "custom_vocabulary", ""),
+                )
+                self._local_fallback_transcriber = transcriber
+        except Exception as e:
+            logger.warning(f"Offline fallback could not start: {e}")
+            return False
+
+        logger.info(f"Groq failed; falling back to local model '{getattr(self.config, 'local_model', '')}'.")
+        self._fallback_active = True
+        if self.config.show_hud:
+            self.hud.set_fallback_hint()
+        self.tray.set_state("transcribing")
+        self.main_window.set_app_state("transcribing")
+
+        worker = LocalFallbackWorker(
+            transcriber,
+            audio_path,
+            language=transcription_language(self.config.output_style),
+            parent=self,
+        )
+        worker.completed.connect(self._on_fallback_completed)
+        worker.error.connect(self._on_fallback_error)
+        self._current_fallback_worker = worker
+        worker.start()
+        return True
+
+    def _on_fallback_completed(self, text: str):
+        self._fallback_active = False
+        self._on_transcription_completed(text, self._recovery_audio_duration)
+
+    def _on_fallback_error(self, message: str):
+        self._fallback_active = False
+        logger.error(f"Offline fallback failed: {message}")
+        self._on_groq_error(message, allow_fallback=False)
+
+    def _on_groq_error(self, error_message: str, allow_fallback: bool = True):
+        if allow_fallback:
+            try:
+                if self._try_offline_fallback(error_message):
+                    return
+            except Exception as e:
+                logger.debug(f"Offline fallback skipped: {e}")
         logger.error(f"Groq API Error: {error_message}")
         self._last_error = error_message
         diagnostic = diagnose_error(error_message)
@@ -521,6 +654,12 @@ class FreeFlowApplication(QObject):
         """Update runtime components when preferences change."""
         self.config = new_config
         self._reset_transcriber()
+        if self._local_fallback_transcriber is not None:
+            try:
+                self._local_fallback_transcriber.close()
+            except Exception:
+                pass
+            self._local_fallback_transcriber = None
         self.recorder.sample_rate = self.config.sample_rate
         self.recorder.set_device(self.config.audio_device)
         self.injector.inject_delay = self.config.inject_delay
@@ -590,6 +729,12 @@ class FreeFlowApplication(QObject):
         """Clean application shutdown."""
         logger.info("Quitting FreeFlow...")
         self._reset_transcriber()
+        if self._local_fallback_transcriber is not None:
+            try:
+                self._local_fallback_transcriber.close()
+            except Exception:
+                pass
+            self._local_fallback_transcriber = None
         self.guard.cleanup()
         self.hotkey_listener.stop()
         if self.recorder.is_recording:

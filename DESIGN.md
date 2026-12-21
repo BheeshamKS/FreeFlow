@@ -96,7 +96,7 @@ The official FreeFlow logo mark features three dynamic vertical flow pulses with
 - **Model Row**: Hairline `#26262E` row with model name, size/notes, one azure `Recommended` badge (`#162438` fill, `#5AB4FF` text and border), a quiet status (Not downloaded, Downloading, Ready, Selected, Download failed, Cancelled) and one action button (Download, Cancel, Select, Delete).
 - **Download Progress**: A 6px slim bar (`#26262E` track, `#5AB4FF` fill) inside the downloading row, with the percentage and a Cancel action. Error rows show a quiet red detail line.
 - **Onboarding Engine Choice**: Two equal `SurfaceCard` cards with a radio title and one supporting line each: Groq (needs API key) and Offline (download a model). The offline detail step shows the recommended model, size, reason and a model picker.
-- **HUD States**: Saved/retry hint uses the existing error capsule with Retry and Solutions; the offline fallback hint and short info hint reuse the existing capsule size, typography and animation. No new bubble colors are introduced.
+- **HUD States**: Saved/retry hint uses the existing error capsule with Retry and Solutions; the error state shows the saved retry text only when a saved recording exists. The offline fallback hint and short info hint reuse the existing capsule size, typography and animation. No new bubble colors are introduced.
 
 ### Spacing, Radius & Type Tokens
 - Spacing follows the 4px grid: `SPACE_XS=4`, `SPACE_SM=8`, `SPACE_MD=12`, `SPACE_LG=16`, `SPACE_XL=20`, `SPACE_XXL=24`.

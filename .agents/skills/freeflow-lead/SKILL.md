@@ -49,6 +49,14 @@ In **every prompt and user task**, the agent must systematically activate, consu
 
 ### Cumulative Release Log
 
+#### Version 1.3.0 (2026-12-21) — Offline Engine, Recording Safety, Roman Urdu & Engine UI
+- **Offline Engine**: Optional `faster-whisper` backend with model catalog (`core/models.py`), hardware detection and table-driven recommendation, download manager (`core/download_manager.py`), `LocalTranscriber`, speed test (`core/speed_test.py`), and `should_fall_back` for Groq network/auth/too-large errors. App wiring runs local fallback in a background worker and shows the HUD fallback hint.
+- **Recording Safety**: Audio streams to `~/.cache/freeflow/last_recording.wav`; failed transcriptions keep the file, `mark_success()` deletes it after success, `cleanup_old()` removes old files, and `Alt+Shift+R` retranscribes saved audio. Large Groq uploads are encoded to FLAC and split under 25 MB.
+- **Roman Urdu / Hinglish**: `core/romanize.py` rules and `core/convert.py` (Groq Llama with rules fallback). Transcription language follows the output style; conversion runs before history and injection.
+- **Engine UI**: New Engine, Models, Output and Recording sections in Preferences and Hub settings, onboarding engine choice, saved/fallback HUD hints, and theme tokens. `ui/engine_ui.py` adapters call the merged `recommend_model`, `DownloadManager` `ModelState` and `core.convert.active_method` APIs.
+- **Wayland HUD Regression Guard**: `is_hud_caption`, the `FreeFlow HUD` prefix match in both KWin scripts, focus restore and injector behavior are unchanged from 1.2.4.
+- **Quality Gate**: 126 automated unit and integration tests passing offscreen; offscreen renders verified for Settings, onboarding steps and HUD states; hardware recommendation verified as `small.en` on 8 cores / 15.5 GB RAM with no CUDA.
+
 #### Version 1.2.4 (2026-12-21) — Wayland HUD Position/Focus & Reliable Text Injection
 - **Wayland HUD Position & Focus (KDE Plasma)**:
   - KWin reports the HUD caption as `FreeFlow HUD — FreeFlow`. The KWin helper scripts now match the `FreeFlow HUD` caption prefix, so the bubble moves to the bottom center, stays above other windows, and keeps keyboard focus on the user's previous window.

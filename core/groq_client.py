@@ -161,11 +161,12 @@ class GroqWorker(QThread):
     completed = pyqtSignal(str) if QThread is not None else None       # Final text payload
     error = pyqtSignal(str) if QThread is not None else None
 
-    def __init__(self, config: AppConfig, audio_path: str, transcriber=None):
+    def __init__(self, config: AppConfig, audio_path: str, transcriber=None, language: Optional[str] = None):
         super().__init__()
         self.config = config
         self.audio_path = audio_path
         self.transcriber = transcriber
+        self.language = language
         self.service = GroqService(config.groq_api_key)
         self.error_kind: Optional[str] = None
 
@@ -184,7 +185,7 @@ class GroqWorker(QThread):
                 close_transcriber = True
 
             try:
-                raw_text = transcriber.transcribe(self.audio_path)
+                raw_text = transcriber.transcribe(self.audio_path, language=self.language)
             finally:
                 if close_transcriber:
                     try:

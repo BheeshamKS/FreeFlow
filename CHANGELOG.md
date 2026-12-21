@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [1.3.0] - 2026-12-21
 
 ### Added
 - **Transcriber Interface (`core/transcriber.py`)**: Shared `Transcriber` base class, typed `TranscriptionError` with kinds (`network`, `auth`, `too_large`, `model_missing`, `unknown`), `GroqTranscriber` backend using the existing Groq logic, and a `create_transcriber(config)` factory. Unknown or missing `engine` values fall back to Groq; missing offline engine or model raises `kind="model_missing"` instead of crashing the app.
@@ -37,12 +37,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Onboarding Engine Choice**: After the welcome step, two equal cards choose between Groq (needs API key) and Offline (download a model). The offline step shows the recommended model and size and lets the user pick another. The Groq path is unchanged.
 - **HUD Saved and Fallback Hints**: Added the saved-recording retry hint, no-recording hint and offline fallback hint using the existing capsule size, typography and animation. Window flags, caption matching, positioning and focus behavior are unchanged.
 - **Theme Tokens**: Added spacing, radius, type scale and interactive state tokens plus styles for tabs, group boxes, model rows, recommended badges, status labels and progress bars.
+- **Offline Fallback Wiring**: After a Groq network, auth or too-large error, `app.py` checks `core.fallback.should_fall_back` and the downloaded local model, runs `LocalTranscriber` in a background worker, and shows the HUD fallback hint (`Using offline model`).
 
 ### Changed
 - **App Transcription Path**: `app.py` now obtains its backend through `create_transcriber(config)` and caches it until settings change; `GroqWorker` accepts the shared transcriber while keeping its existing signals and recovery buffer. Custom vocabulary is passed as the Groq transcription `prompt` when the Groq backend is active.
 - HUD error text for a saved recording now reads `Saved. Alt+Shift+R to retry` (helper `core.recording_store.saved_retry_message()`), while the Retry and Solutions buttons stay available.
 - **Documentation**: README notes that Hindi/Urdu mode for Pakistani Urdu speech is untested on real audio and needs a `small` or larger model.
 - **Preferences Dialog Styling**: The Preferences dialog now uses the shared FreeFlow stylesheet, escaped tab mnemonics and a resizable layout with scrollable new tabs.
+- **Language and Output Style Pass-Through**: The transcription call receives `language=transcription_language(output_style)` (`roman_urdu` -> `ur`, `hinglish` -> `hi`). Completed text runs through `convert_text(output_style, config)` before history and injection. The UI adapters in `ui/engine_ui.py` call the merged `recommend_model`, `DownloadManager` `ModelState` and `core.convert.active_method` APIs.
+- **HUD Error Text**: The error capsule uses `core.recording_store.saved_retry_message()` only when a saved recording exists; the Retry and Solutions buttons stay available.
 
 ---
 

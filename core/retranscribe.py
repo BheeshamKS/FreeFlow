@@ -47,10 +47,16 @@ def transcribe_saved_recording(audio_path: str, config, transcriber=None) -> str
     if prompt:
         options["prompt"] = prompt
 
+    try:
+        from core.convert import transcription_language
+        language = transcription_language(getattr(config, "output_style", None))
+    except Exception:
+        language = None
+
     text = transcribe_audio(
         audio_path,
         transcriber,
-        language=None,
+        language=language,
         options=options or None,
         use_chunks=use_chunks,
     )

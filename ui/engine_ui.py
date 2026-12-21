@@ -222,9 +222,13 @@ def detect_hardware(force: bool = False) -> Dict[str, Any]:
     try:
         import core.models as models_mod  # type: ignore
 
-        fn = getattr(models_mod, "detect_hardware", None)
+        fn = getattr(models_mod, "detect_hardware_cached", None)
         if callable(fn):
-            raw_hw = fn()
+            raw_hw = fn(force=force)
+        else:
+            fn = getattr(models_mod, "detect_hardware", None)
+            if callable(fn):
+                raw_hw = fn()
     except Exception:
         raw_hw = None
 
@@ -250,6 +254,10 @@ def detect_hardware(force: bool = False) -> Dict[str, Any]:
         if not gpu_failed:
             gpu_present = bool(_get_field(raw_hw, "gpu_present", "has_gpu", "nvidia_gpu", default=False))
             gpu_failed = bool((gpu_present or gpu_name) and not cuda)
+        if not gpu_failed:
+            reason_text = str(_get_field(raw_hw, "reason", default="") or "").lower()
+            if not cuda and "no working cuda" in reason_text:
+                gpu_failed = True
         hw = {
             "cores": max(1, cores),
             "ram_gb": max(0.0, ram),
@@ -325,15 +333,29 @@ def get_recommendation(
 
         fn = getattr(models_mod, "recommend_model", None)
         if callable(fn):
-            try:
-                result = fn(raw_hw if raw_hw is not None else hw, language, style)
-            except TypeError:
+            hw_arg = raw_hw if raw_hw is not None else hw
+            hw_cls = getattr(models_mod, "HardwareInfo", None)
+            if isinstance(hw_arg, dict):
+                if hw_cls is not None:
+                    hw_arg = hw_cls(
+                        cpu_cores=int(hw_arg.get("cores", hw_arg.get("cpu_cores", os.cpu_count() or 2))),
+                        total_ram_gb=float(hw_arg.get("ram_gb", hw_arg.get("total_ram_gb", 8.0))),
+                        cuda_available=bool(hw_arg.get("cuda", hw_arg.get("cuda_available", False))),
+                        cuda_vram_gb=float(hw_arg.get("vram_gb", hw_arg.get("cuda_vram_gb", 0.0))),
+                        reason=str(hw_arg.get("reason", "") or ""),
+                    )
+                else:
+                    hw_arg = None
+            if hw_arg is not None:
                 try:
-                    result = fn(hw, language, style)
+                    result = fn(hw_arg, language, style)
+                except TypeError:
+                    try:
+                        result = fn(hw_arg, language=language, output_style=style)
+                    except Exception:
+                        result = None
                 except Exception:
                     result = None
-            except Exception:
-                result = None
     except Exception:
         result = None
 
@@ -342,7 +364,7 @@ def get_recommendation(
     if isinstance(result, str):
         model_id = result.strip()
     elif result is not None:
-        raw_id = _get_field(result, "id", "model_id", "model", "name")
+        raw_id = _get_field(result, "model_name", "id", "model_id", "model", "name")
         if raw_id is not None and not isinstance(raw_id, (dict, list, tuple)):
             model_id = str(raw_id).strip()
         reason_raw = _get_field(result, "reason", "explanation", "why", "message", default="")
@@ -436,12 +458,14 @@ def _find_core_manager() -> Any:
         cls = getattr(dm, cls_name, None)
         if isinstance(cls, type):
             try:
-                return cls()
-            except Exception:
+                return cls(models_dir())
+            except TypeError:
                 try:
-                    return cls(models_dir())
+                    return cls()
                 except Exception:
                     pass
+            except Exception:
+                pass
     return dm
 
 
@@ -468,28 +492,39 @@ class CoreDownloadBackend:
                         continue
         return None
 
-    def get_state(self, model_id: str) -> str:
+    def _state_object(self, model_id: str):
         manager = self._manager
         if manager is None:
-            return NOT_DOWNLOADED
+            return None
         for name in ("get_state", "state_for", "model_state", "get_model_state"):
             fn = getattr(manager, name, None)
             if callable(fn):
                 try:
-                    return normalize_state(fn(model_id))
+                    return fn(model_id)
                 except Exception:
-                    pass
+                    return None
+        return None
+
+    def get_state(self, model_id: str) -> str:
+        obj = self._state_object(model_id)
+        if obj is not None:
+            if isinstance(obj, str):
+                return normalize_state(obj)
+            state_val = _get_field(obj, "state", "status")
+            if state_val is not None:
+                return normalize_state(state_val)
+            return normalize_state(obj)
+        manager = self._manager
+        if manager is None:
+            return NOT_DOWNLOADED
         for attr in ("states", "model_states", "_states", "state"):
             value = getattr(manager, attr, None)
             if isinstance(value, dict) and model_id in value:
-                return normalize_state(value[model_id])
-        for name in ("state", "get_status", "status_for"):
-            fn = getattr(manager, name, None)
-            if callable(fn) and not isinstance(getattr(manager, name, None), dict):
-                try:
-                    return normalize_state(fn(model_id))
-                except Exception:
-                    pass
+                item = value[model_id]
+                if isinstance(item, str):
+                    return normalize_state(item)
+                state_val = _get_field(item, "state", "status")
+                return normalize_state(state_val if state_val is not None else item)
         return NOT_DOWNLOADED
 
     def get_progress(self, model_id: str) -> int:
@@ -497,22 +532,23 @@ class CoreDownloadBackend:
         if manager is None:
             return 0
         raw = None
-        for name in ("get_progress", "progress_for", "model_progress"):
-            fn = getattr(manager, name, None)
-            if callable(fn):
-                try:
-                    raw = fn(model_id)
-                    break
-                except Exception:
-                    pass
+        obj = self._state_object(model_id)
+        if obj is not None:
+            raw = _get_field(obj, "progress", "percent")
+        if raw is None:
+            for name in ("get_progress", "progress_for", "model_progress"):
+                fn = getattr(manager, name, None)
+                if callable(fn):
+                    try:
+                        raw = fn(model_id)
+                        break
+                    except Exception:
+                        pass
         if raw is None:
             for attr in ("progress", "progresses", "model_progress", "_progress"):
                 value = getattr(manager, attr, None)
                 if isinstance(value, dict) and model_id in value:
-                    raw = value[model_id]
-                    break
-                if isinstance(value, (int, float)) and attr != "progress":
-                    raw = value
+                    raw = _get_field(value[model_id], "progress", "percent", default=value[model_id])
                     break
         if raw is None:
             return 0
@@ -528,6 +564,10 @@ class CoreDownloadBackend:
         manager = self._manager
         if manager is None:
             return ""
+        obj = self._state_object(model_id)
+        if obj is not None:
+            value = _get_field(obj, "error", "error_message", "message", default="")
+            return str(value) if value else ""
         for name in ("get_error", "error_for", "model_error", "last_error_for"):
             fn = getattr(manager, name, None)
             if callable(fn):
@@ -540,7 +580,9 @@ class CoreDownloadBackend:
         for attr in ("errors", "model_errors", "_errors"):
             value = getattr(manager, attr, None)
             if isinstance(value, dict) and model_id in value and value[model_id]:
-                return str(value[model_id])
+                item = value[model_id]
+                value_text = _get_field(item, "error", default=item)
+                return str(value_text)
         return ""
 
     def download(self, model_id: str) -> None:
@@ -612,35 +654,27 @@ def _normalize_speed_result(result: Any) -> Optional[Dict[str, Any]]:
 
 
 def run_speed_test(model_id: str, config: Any = None) -> Optional[Dict[str, Any]]:
-    """Run the optional speed test from core.models, if available."""
+    """Run the real speed test from core.speed_test and normalize the result."""
     if not model_id:
         return None
     try:
-        import core.models as models_mod  # type: ignore
+        from core.speed_test import run_speed_test as _core_run_speed_test, SPEED_TEST_SECONDS
     except Exception:
         return None
-
-    for name in ("run_speed_test", "test_speed", "speed_test", "measure_speed",
-                 "benchmark_model", "run_speed_benchmark"):
-        fn = getattr(models_mod, name, None)
-        if not callable(fn):
-            continue
-        result = None
-        attempts = [(model_id,), (model_id, config)] if config is not None else [(model_id,)]
-        last_error: Optional[Exception] = None
-        for args in attempts:
+    result = _core_run_speed_test(model_id)
+    if isinstance(result, tuple) and len(result) == 2:
+        seconds, warning = result
+        data: Dict[str, Any] = {}
+        if seconds is not None:
             try:
-                result = fn(*args)
-                break
-            except TypeError as exc:
-                last_error = exc
-                continue
-        if result is None:
-            if last_error is not None:
-                raise last_error
-            continue
-        return _normalize_speed_result(result)
-    return None
+                data["seconds"] = float(seconds)
+            except (TypeError, ValueError):
+                pass
+            data["clip_seconds"] = float(SPEED_TEST_SECONDS)
+        if warning:
+            data["message"] = str(warning).strip()
+        return data or None
+    return _normalize_speed_result(result)
 
 
 def format_speed_result(result: Optional[Dict[str, Any]]) -> str:
@@ -676,30 +710,15 @@ def output_method_line(
     if style not in ("roman_urdu", "hinglish"):
         return "Native script (no conversion)"
     if has_api_key is None:
-        has_api_key = bool(str(getattr(config, "groq_api_key", "") or "").strip())
-
-    try:
-        import core.romanize as romanize_mod  # type: ignore
-
-        for name in ("method_indicator", "get_method_indicator", "conversion_method",
-                     "active_method", "method_label", "describe_method", "method_line",
-                     "conversion_method_line", "get_conversion_method"):
-            fn = getattr(romanize_mod, name, None)
-            if not callable(fn):
-                continue
-            for args in ((config,), (style, bool(has_api_key)), (bool(has_api_key), style),
-                         (bool(has_api_key),), (style,), ()):
-                try:
-                    res = fn(*args)
-                except TypeError:
-                    continue
-                except Exception:
-                    break
-                if isinstance(res, str) and res.strip():
-                    return res.strip()
-    except Exception:
-        pass
-    return "Using Groq for conversion" if has_api_key else "Using offline rules"
+        method = "groq" if bool(str(getattr(config, "groq_api_key", "") or "").strip()) else "rules"
+        try:
+            from core.convert import active_method as _core_active_method  # type: ignore
+            method = str(_core_active_method(config) or "").strip().lower() or method
+        except Exception:
+            pass
+    else:
+        method = "groq" if has_api_key else "rules"
+    return "Using Groq for conversion" if method == "groq" else "Using offline rules"
 
 
 # ==============================================================================

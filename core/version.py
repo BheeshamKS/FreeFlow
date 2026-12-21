@@ -2,4 +2,4 @@
 FreeFlow Version Definition
 """
 
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.3.0"

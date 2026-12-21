@@ -59,6 +59,15 @@ def no_recording_message() -> str:
     return _recording_store_text("no_recording_message", DEFAULT_NO_RECORDING_MESSAGE)
 
 
+def has_saved_recording() -> bool:
+    """Return True when core.recording_store reports a saved recording."""
+    try:
+        from core import recording_store  # type: ignore
+        return bool(recording_store.has_recording())
+    except Exception:
+        return False
+
+
 def is_hud_caption(caption: str) -> bool:
     """Return True if a window caption belongs to the floating HUD capsule.
 
@@ -324,7 +333,7 @@ class RecordingHUD(QWidget):
         """Helper to transition HUD directly to error state with diagnostic info and retry affordance."""
         self._last_error_details = error_details
         self.recovery_available = recovery_available
-        self.set_state("error", message=message or saved_retry_message())
+        self.set_state("error", message=message)
 
     def set_saved(self, message: Optional[str] = None, error_details: str = ""):
         """Show the saved-recording retry hint with Retry and Solutions actions."""
@@ -385,7 +394,12 @@ class RecordingHUD(QWidget):
         elif new_state == "error":
             # Change cursor to hand to show clickability for solutions
             self.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.status_message = message or saved_retry_message()
+            if message:
+                self.status_message = message
+            elif has_saved_recording():
+                self.status_message = saved_retry_message()
+            else:
+                self.status_message = "Transcription failed"
             self.anim_timer.stop()
             if not self.isVisible():
                 self.snap_to_screen()
