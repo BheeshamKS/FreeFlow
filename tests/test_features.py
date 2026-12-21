@@ -720,5 +720,530 @@ class TestThemeAndFreeFlowPocketIntegration(unittest.TestCase):
         self.assertNotIn(".apk", content)
 
 
+class TestOfflineModelCatalogAndRecommendation(unittest.TestCase):
+    """Offline model catalog, hardware detection and recommendation rules."""
+
+    def test_catalog_entries(self):
+        from core.models import CATALOG, MODEL_ORDER, list_models
+        self.assertTrue(set(MODEL_ORDER).issubset(set(CATALOG)))
+        self.assertEqual(len(list_models()), len(MODEL_ORDER))
+        for name in [
+            "tiny", "tiny.en", "base", "base.en", "small", "small.en",
+            "medium", "large-v3-turbo", "large-v3", "distil-large-v3",
+        ]:
+            self.assertIn(name, CATALOG)
+            info = CATALOG[name]
+            self.assertTrue(info.hf_repo)
+            self.assertGreater(info.approx_size_mb, 0)
+            self.assertTrue(info.tier)
+            self.assertTrue(info.hardware)
+            self.assertTrue(info.languages)
+        self.assertTrue(CATALOG["tiny.en"].english_only)
+        self.assertTrue(CATALOG["small.en"].english_only)
+        self.assertTrue(CATALOG["distil-large-v3"].english_only)
+        self.assertFalse(CATALOG["small"].english_only)
+        self.assertFalse(CATALOG["large-v3-turbo"].english_only)
+        self.assertIn("250 MB", CATALOG["small"].size_label)
+        self.assertIn("GB", CATALOG["large-v3"].size_label)
+
+    def test_models_dir_uses_xdg_cache(self):
+        import tempfile
+        from unittest import mock
+        from core.models import models_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}):
+                d = models_dir()
+                self.assertEqual(d, Path(tmp) / "freeflow" / "models")
+                self.assertTrue(d.is_dir())
+
+    def test_detect_hardware_probe_matrix(self):
+        import time
+        from unittest import mock
+        from core.models import detect_hardware, CPU_ONLY_REASON
+
+        with mock.patch("core.models._nvidia_vram_gb", return_value=8.0):
+            hw = detect_hardware(cuda_probe=lambda: (True, "Working CUDA GPU verified"), timeout_s=1)
+            self.assertTrue(hw.cuda_available)
+            self.assertEqual(hw.cuda_vram_gb, 8.0)
+            self.assertGreaterEqual(hw.cpu_cores, 1)
+            self.assertGreater(hw.total_ram_gb, 0)
+
+        hw = detect_hardware(cuda_probe=lambda: (False, CPU_ONLY_REASON), timeout_s=1)
+        self.assertFalse(hw.cuda_available)
+        self.assertEqual(hw.cuda_vram_gb, 0.0)
+        self.assertIn("No working CUDA GPU", hw.reason)
+
+        def broken():
+            raise RuntimeError("missing cuDNN")
+
+        hw = detect_hardware(cuda_probe=broken, timeout_s=1)
+        self.assertFalse(hw.cuda_available)
+        self.assertIn("CPU", hw.reason)
+
+        def slow():
+            time.sleep(0.3)
+            return True, "Working CUDA GPU verified"
+
+        hw = detect_hardware(cuda_probe=slow, timeout_s=0.05)
+        self.assertFalse(hw.cuda_available)
+        self.assertIn("timed out", hw.reason.lower())
+
+    def test_recommendation_table(self):
+        from core.models import HardwareInfo, recommend_model, CPU_ONLY_REASON
+
+        cases = [
+            # cpu, ram, cuda, vram, language, style, expected, upgrade
+            (2, 4, False, 0, "en", "native", "base.en", None),
+            (4, 8, False, 0, "en", "native", "small.en", None),
+            (8, 16, False, 0, "en", "native", "small.en", None),
+            (2, 6, False, 0, "en", "native", "base.en", None),
+            (8, 3, False, 0, "en", "native", "base.en", None),
+            (8, 1.5, False, 0, "en", "native", "tiny.en", None),
+            (8, 16, True, 6, "en", "native", "large-v3-turbo", None),
+            (8, 16, True, 8, "en", "native", "large-v3-turbo", "large-v3"),
+            (8, 16, True, 12, "en", "native", "large-v3-turbo", "large-v3"),
+            # CUDA GPU under 6 GB is treated as CPU
+            (8, 16, True, 4, "en", "native", "small.en", None),
+            # Language rules beat hardware rules
+            (2, 4, False, 0, "ur", "native", "small", None),
+            (8, 3, False, 0, "hi", "native", "small", None),
+            (8, 16, True, 8, "ur", "native", "large-v3-turbo", "large-v3"),
+            (8, 16, False, 0, "en", "hinglish", "small", None),
+            (8, 16, False, 0, "en", "roman_urdu", "small", None),
+            (8, 16, True, 8, "en", "hinglish", "large-v3-turbo", "large-v3"),
+        ]
+        for cpu, ram, cuda, vram, lang, style, expected, upgrade in cases:
+            hw = HardwareInfo(
+                cpu_cores=cpu,
+                total_ram_gb=ram,
+                cuda_available=cuda,
+                cuda_vram_gb=vram,
+                reason="Working CUDA GPU verified" if cuda else CPU_ONLY_REASON,
+            )
+            rec = recommend_model(hw, language=lang, output_style=style)
+            label = f"cpu={cpu} ram={ram} cuda={cuda} vram={vram} lang={lang} style={style}"
+            self.assertEqual(rec.model_name, expected, label)
+            self.assertEqual(rec.upgrade, upgrade, label)
+            self.assertNotEqual(rec.model_name, "medium", label)
+            self.assertTrue(rec.reason, label)
+            if lang != "en" or style != "native":
+                self.assertFalse(rec.model_name.endswith(".en"), label)
+            if not cuda:
+                self.assertIn("No working CUDA GPU found, using CPU", rec.reason, label)
+
+    def test_low_ram_note_in_reason(self):
+        from core.models import HardwareInfo, recommend_model, CPU_ONLY_REASON
+        hw = HardwareInfo(cpu_cores=8, total_ram_gb=3.0, reason=CPU_ONLY_REASON)
+        rec = recommend_model(hw, language="en", output_style="native")
+        self.assertEqual(rec.model_name, "base.en")
+        self.assertIn("Low RAM", rec.reason)
+
+    def test_gpu_reason_and_upgrade(self):
+        from core.models import HardwareInfo, recommend_model
+        hw = HardwareInfo(
+            cpu_cores=8, total_ram_gb=16, cuda_available=True,
+            cuda_vram_gb=8.0, reason="Working CUDA GPU verified (8 GB VRAM)",
+        )
+        rec = recommend_model(hw, language="en")
+        self.assertEqual(rec.model_name, "large-v3-turbo")
+        self.assertEqual(rec.upgrade, "large-v3")
+        self.assertIn("8 GB VRAM", rec.reason)
+        self.assertIn("large-v3", rec.reason)
+
+    def test_language_wins_over_low_ram(self):
+        from core.models import HardwareInfo, recommend_model, CPU_ONLY_REASON
+        hw = HardwareInfo(cpu_cores=2, total_ram_gb=2.0, reason=CPU_ONLY_REASON)
+        rec = recommend_model(hw, language="ur", output_style="native")
+        self.assertEqual(rec.model_name, "small")
+        self.assertFalse(rec.model_name.endswith(".en"))
+
+    def test_next_smaller_model(self):
+        from core.models import next_smaller_model
+        self.assertEqual(next_smaller_model("large-v3"), "large-v3-turbo")
+        self.assertEqual(next_smaller_model("large-v3-turbo"), "medium")
+        self.assertEqual(next_smaller_model("small.en"), "base.en")
+        self.assertEqual(next_smaller_model("base.en"), "tiny.en")
+        self.assertIsNone(next_smaller_model("tiny"))
+        self.assertIsNone(next_smaller_model("tiny.en"))
+
+
+class TestOfflineDownloadManager(unittest.TestCase):
+    """Download manager state machine with injectable mock downloader."""
+
+    def _setup(self, tmp, downloader, disk_fn=None, on_update=None):
+        from core.download_manager import DownloadManager
+        return DownloadManager(root=Path(tmp), downloader=downloader, disk_fn=disk_fn, on_update=on_update)
+
+    def test_nothing_downloaded_on_init(self):
+        import tempfile
+        from core.download_manager import STATE_NOT_DOWNLOADED
+        calls = []
+
+        def downloader(info, target, progress_cb, cancel_event):
+            calls.append(info.name)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = self._setup(tmp, downloader)
+            self.assertEqual(calls, [])
+            for state in mgr.all_states().values():
+                self.assertEqual(state.state, STATE_NOT_DOWNLOADED)
+                self.assertFalse(mgr.is_ready(state.name))
+
+    def test_download_success_then_delete(self):
+        import tempfile
+        from core.download_manager import STATE_READY, STATE_DOWNLOADING, STATE_NOT_DOWNLOADED
+
+        def downloader(info, target, progress_cb, cancel_event):
+            self.assertEqual(Path(target).name, f"{info.name}.partial")
+            progress_cb(30)
+            (Path(target) / "model.bin").write_bytes(b"weights")
+            progress_cb(100)
+
+        updates = []
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = self._setup(tmp, downloader, on_update=lambda n, s: updates.append((n, s.state, s.progress)))
+            self.assertTrue(mgr.start_download("tiny"))
+            state = mgr.wait("tiny")
+            self.assertEqual(state.state, STATE_READY)
+            self.assertEqual(state.progress, 100.0)
+            self.assertTrue(mgr.is_ready("tiny"))
+            self.assertTrue((Path(tmp) / "tiny" / "model.bin").is_file())
+            self.assertFalse((Path(tmp) / "tiny.partial").exists())
+            self.assertTrue(any(u[1] == STATE_DOWNLOADING for u in updates))
+            self.assertTrue(any(u[1] == STATE_READY for u in updates))
+            # Second start is a no-op when already ready
+            self.assertFalse(mgr.start_download("tiny"))
+            # Delete removes files and resets state
+            self.assertTrue(mgr.delete("tiny"))
+            self.assertEqual(mgr.get_state("tiny").state, STATE_NOT_DOWNLOADED)
+            self.assertFalse((Path(tmp) / "tiny").exists())
+
+    def test_download_cancel(self):
+        import tempfile
+        import time
+        from core.download_manager import STATE_CANCELLED
+
+        def downloader(info, target, progress_cb, cancel_event):
+            progress_cb(10)
+            if cancel_event.wait(2.0):
+                raise RuntimeError("cancelled")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = self._setup(tmp, downloader)
+            self.assertTrue(mgr.start_download("tiny"))
+            deadline = time.time() + 2.0
+            while mgr.get_state("tiny").progress < 10.0 and time.time() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(mgr.cancel("tiny"))
+            self.assertFalse(mgr.is_ready("tiny"))
+            state = mgr.wait("tiny")
+            self.assertEqual(state.state, STATE_CANCELLED)
+            self.assertEqual(state.progress, 10.0)
+            self.assertFalse((Path(tmp) / "tiny.partial").exists())
+            self.assertFalse(mgr.cancel("tiny"))
+
+    def test_download_network_error(self):
+        import tempfile
+        from core.download_manager import STATE_ERROR
+
+        def downloader(info, target, progress_cb, cancel_event):
+            raise ConnectionError("No network connection")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = self._setup(tmp, downloader)
+            self.assertTrue(mgr.start_download("tiny"))
+            state = mgr.wait("tiny")
+            self.assertEqual(state.state, STATE_ERROR)
+            self.assertEqual(state.error_kind, "network")
+            self.assertTrue(state.error)
+            self.assertFalse((Path(tmp) / "tiny.partial").exists())
+            self.assertFalse(mgr.is_ready("tiny"))
+
+    def test_download_disk_full(self):
+        import tempfile
+        from core.download_manager import STATE_ERROR
+        calls = []
+
+        def downloader(info, target, progress_cb, cancel_event):
+            calls.append(info.name)
+
+        def tiny_disk(root):
+            return (10 ** 9, 10 ** 9 - 50 * 1024 * 1024, 50 * 1024 * 1024)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = self._setup(tmp, downloader, disk_fn=tiny_disk)
+            self.assertFalse(mgr.start_download("tiny"))
+            state = mgr.get_state("tiny")
+            self.assertEqual(state.state, STATE_ERROR)
+            self.assertEqual(state.error_kind, "disk_full")
+            self.assertIn("disk space", state.error.lower())
+            self.assertEqual(calls, [])
+
+    def test_interrupted_partial_cleanup(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            partial = Path(tmp) / "tiny.partial"
+            partial.mkdir()
+            (partial / "half.bin").write_bytes(b"x")
+            mgr = self._setup(tmp, lambda *a, **k: None)
+            self.assertFalse(partial.exists())
+            from core.download_manager import STATE_NOT_DOWNLOADED
+            self.assertEqual(mgr.get_state("tiny").state, STATE_NOT_DOWNLOADED)
+
+    def test_downloader_missing_model_bin_is_error(self):
+        import tempfile
+        from core.download_manager import STATE_ERROR
+
+        def downloader(info, target, progress_cb, cancel_event):
+            progress_cb(50)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = self._setup(tmp, downloader)
+            self.assertTrue(mgr.start_download("tiny"))
+            state = mgr.wait("tiny")
+            self.assertEqual(state.state, STATE_ERROR)
+            self.assertTrue(state.error)
+
+    def test_unknown_model_raises(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = self._setup(tmp, lambda *a, **k: None)
+            with self.assertRaises(KeyError):
+                mgr.start_download("no-such-model")
+
+
+class TestLocalTranscriber(unittest.TestCase):
+    """LocalTranscriber with mocked faster_whisper; no real model or network."""
+
+    def _fake_faster_whisper(self):
+        import types
+
+        class FakeSegment:
+            def __init__(self, text):
+                self.text = text
+
+        class FakeWhisperModel:
+            instances = []
+
+            def __init__(self, path, device="auto", compute_type="default", **kwargs):
+                self.path = path
+                self.device = device
+                self.compute_type = compute_type
+                self.calls = []
+                FakeWhisperModel.instances.append(self)
+
+            def transcribe(self, audio, **kwargs):
+                self.calls.append((audio, kwargs))
+                return iter([FakeSegment(" hello"), FakeSegment(" world ")]), None
+
+        mod = types.ModuleType("faster_whisper")
+        mod.WhisperModel = FakeWhisperModel
+        return mod, FakeWhisperModel
+
+    def test_model_missing_without_faster_whisper(self):
+        import tempfile
+        from unittest import mock
+        from core.local_transcriber import LocalTranscriber
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = LocalTranscriber("tiny", models_dir=tmp, device="cpu")
+            with mock.patch.dict("sys.modules", {"faster_whisper": None}):
+                with self.assertRaises(Exception) as ctx:
+                    tr.transcribe("clip.wav")
+            self.assertEqual(getattr(ctx.exception, "kind", None), "model_missing")
+
+    def test_model_not_downloaded_raises_model_missing(self):
+        import tempfile
+        from unittest import mock
+        from core.local_transcriber import LocalTranscriber
+        fake_mod, _ = self._fake_faster_whisper()
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = LocalTranscriber("tiny", models_dir=tmp, device="cpu")
+            with mock.patch.dict("sys.modules", {"faster_whisper": fake_mod}):
+                with self.assertRaises(Exception) as ctx:
+                    tr.transcribe("clip.wav")
+            self.assertEqual(getattr(ctx.exception, "kind", None), "model_missing")
+            self.assertIn("not downloaded", str(ctx.exception))
+
+    def test_transcribe_passes_options_and_keeps_model_warm(self):
+        import tempfile
+        from unittest import mock
+        from core.local_transcriber import LocalTranscriber
+        fake_mod, FakeWhisperModel = self._fake_faster_whisper()
+        with tempfile.TemporaryDirectory() as tmp:
+            model_path = Path(tmp) / "tiny"
+            model_path.mkdir()
+            (model_path / "model.bin").write_bytes(b"weights")
+            tr = LocalTranscriber(
+                "tiny", vad_filter=True, custom_vocabulary="React Supabase",
+                models_dir=tmp, device="cpu",
+            )
+            with mock.patch.dict("sys.modules", {"faster_whisper": fake_mod}):
+                text = tr.transcribe("a.wav", language="en")
+                self.assertEqual(text, "hello world")
+                text2 = tr.transcribe("b.wav", options={"vad_filter": False})
+                self.assertEqual(text2, "hello world")
+                self.assertEqual(len(FakeWhisperModel.instances), 1)
+                inst = FakeWhisperModel.instances[0]
+                self.assertEqual(inst.path, str(model_path))
+                self.assertEqual(inst.device, "cpu")
+                self.assertEqual(inst.compute_type, "int8")
+                audio_a, kw_a = inst.calls[0]
+                self.assertEqual(audio_a, "a.wav")
+                self.assertTrue(kw_a["vad_filter"])
+                self.assertEqual(kw_a["language"], "en")
+                self.assertEqual(kw_a["initial_prompt"], "React Supabase")
+                audio_b, kw_b = inst.calls[1]
+                self.assertFalse(kw_b["vad_filter"])
+                self.assertNotIn("language", kw_b)
+                self.assertEqual(kw_b["initial_prompt"], "React Supabase")
+                # close releases the model; next call reloads it
+                tr.close()
+                tr.transcribe("c.wav")
+                self.assertEqual(len(FakeWhisperModel.instances), 2)
+
+    def test_transcribe_runtime_error_is_wrapped(self):
+        import tempfile
+        from unittest import mock
+        from core.local_transcriber import LocalTranscriber
+        fake_mod, FakeWhisperModel = self._fake_faster_whisper()
+
+        def failing_transcribe(self, audio, **kwargs):
+            raise RuntimeError("bad audio")
+
+        FakeWhisperModel.transcribe = failing_transcribe
+        with tempfile.TemporaryDirectory() as tmp:
+            model_path = Path(tmp) / "tiny"
+            model_path.mkdir()
+            (model_path / "model.bin").write_bytes(b"weights")
+            tr = LocalTranscriber("tiny", models_dir=tmp, device="cpu")
+            with mock.patch.dict("sys.modules", {"faster_whisper": fake_mod}):
+                with self.assertRaises(Exception) as ctx:
+                    tr.transcribe("a.wav")
+            self.assertTrue(getattr(ctx.exception, "kind", None))
+
+
+class TestSpeedTest(unittest.TestCase):
+    """Speed test timing, warning and error handling."""
+
+    class FakeTranscriber:
+        def __init__(self, fail=False):
+            self.fail = fail
+            self.loaded = 0
+            self.closed = 0
+            self.calls = []
+
+        def load(self):
+            self.loaded += 1
+
+        def transcribe(self, audio_path, language=None, options=None):
+            if self.fail:
+                raise RuntimeError("boom")
+            self.calls.append((audio_path, language, options))
+            return "hello"
+
+        def close(self):
+            self.closed += 1
+
+    def test_generate_test_clip_is_five_second_wav(self):
+        import tempfile
+        import wave
+        from core.speed_test import generate_test_clip
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = generate_test_clip(Path(tmp) / "clip.wav")
+            self.assertTrue(Path(clip).is_file())
+            with wave.open(clip, "rb") as w:
+                self.assertEqual(w.getnchannels(), 1)
+                self.assertEqual(w.getframerate(), 16000)
+                self.assertEqual(w.getnframes(), 80000)
+
+    def test_fast_result_has_no_warning(self):
+        from unittest import mock
+        from core.speed_test import run_speed_test
+        fake = self.FakeTranscriber()
+        with mock.patch("core.speed_test.time.perf_counter", side_effect=[0.0, 2.1]):
+            seconds, warning = run_speed_test("small.en", transcriber=fake)
+        self.assertAlmostEqual(seconds, 2.1)
+        self.assertIsNone(warning)
+        self.assertEqual(fake.loaded, 1)
+        self.assertEqual(fake.closed, 0)
+        self.assertEqual(fake.calls[0][1], "en")
+
+    def test_slow_result_warns_and_suggests_smaller_without_changing_selection(self):
+        from unittest import mock
+        from core.speed_test import run_speed_test
+        fake = self.FakeTranscriber()
+        with mock.patch("core.speed_test.time.perf_counter", side_effect=[0.0, 7.5]):
+            seconds, warning = run_speed_test("small.en", transcriber=fake)
+        self.assertAlmostEqual(seconds, 7.5)
+        self.assertIsNotNone(warning)
+        self.assertIn("base.en", warning)
+        self.assertIn("7.5", warning)
+        self.assertIn("5 s", warning)
+        self.assertEqual(fake.calls[0][1], "en")
+
+    def test_failure_returns_warning(self):
+        from core.speed_test import run_speed_test
+        fake = self.FakeTranscriber(fail=True)
+        seconds, warning = run_speed_test("small.en", transcriber=fake)
+        self.assertIsNone(seconds)
+        self.assertIsNotNone(warning)
+        self.assertIn("failed", warning.lower())
+
+
+class TestFallbackLogic(unittest.TestCase):
+    """Groq -> local fallback decision."""
+
+    def test_should_fall_back_matrix(self):
+        from types import SimpleNamespace
+        from core.fallback import should_fall_back, classify_error
+
+        class Err(Exception):
+            def __init__(self, kind, message=""):
+                super().__init__(message)
+                self.kind = kind
+
+        on = SimpleNamespace(fallback_enabled=True)
+        off = SimpleNamespace(fallback_enabled=False)
+        self.assertTrue(should_fall_back(Err("network", "down"), on, True))
+        self.assertTrue(should_fall_back(Err("auth", "bad key"), on, True))
+        self.assertTrue(should_fall_back(Err("too_large", "big"), on, True))
+        self.assertFalse(should_fall_back(Err("model_missing", "x"), on, True))
+        self.assertFalse(should_fall_back(Err("network", "down"), off, True))
+        self.assertFalse(should_fall_back(Err("network", "down"), on, False))
+        self.assertTrue(should_fall_back("Connection error", on, True))
+        self.assertTrue(should_fall_back("401 invalid api key", on, True))
+        self.assertTrue(should_fall_back("Request too large: 413", on, True))
+        self.assertFalse(should_fall_back("weird local failure", on, True))
+        # Missing attribute (old config) uses the safe default (enabled)
+        self.assertTrue(should_fall_back("network timeout", AppConfig(), True))
+        self.assertEqual(classify_error(Err("too_large")), "too_large")
+        self.assertEqual(classify_error(Err("auth")), "auth")
+
+
+class TestOfflineAppImport(unittest.TestCase):
+    """The app still imports and starts with Groq when faster-whisper is absent."""
+
+    def test_app_imports_without_faster_whisper(self):
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parent.parent
+        code = (
+            "import sys;"
+            "sys.modules['faster_whisper'] = None;"
+            "sys.modules['huggingface_hub'] = None;"
+            f"sys.path.insert(0, {str(root)!r});"
+            "import app;"
+            "import core.local_transcriber, core.download_manager, core.fallback, core.models, core.speed_test;"
+            "print('app-ok')"
+        )
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(root), env=env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("app-ok", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
