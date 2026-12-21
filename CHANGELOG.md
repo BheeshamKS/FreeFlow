@@ -7,12 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [1.2.4] - 2026-12-21
 
 ### Fixed
 - **Wayland HUD Position & Focus (KDE Plasma)**: KWin reports the HUD caption as `FreeFlow HUD — FreeFlow` because the app sets a display name. The KWin helper scripts now match the `FreeFlow HUD` caption prefix, so the bubble moves to the bottom center, stays above other windows, and returns keyboard focus to the user's previous window.
 - **Wayland Text Injection**: Clipboard paste via `/dev/uinput` Ctrl+V now works reliably. On Wayland the dictated text stays on the clipboard (old clipboard is not restored), and on other platforms the clipboard restore waits 1.5 s, so stale clipboard text is never pasted.
 - **Honest Injection Logs**: Removed the misleading "Injected text successfully" log lines; uinput logs now say delivery is not verified.
+- **Desktop Launcher Protection**: Autostart and desktop launcher helpers now use the AppImage path only when it is actually FreeFlow, so an unrelated AppImage environment variable cannot corrupt the launcher.
 
 ---
 

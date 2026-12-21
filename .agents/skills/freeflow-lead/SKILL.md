@@ -49,6 +49,18 @@ In **every prompt and user task**, the agent must systematically activate, consu
 
 ### Cumulative Release Log
 
+#### Version 1.2.4 (2026-12-21) — Wayland HUD Position/Focus & Reliable Text Injection
+- **Wayland HUD Position & Focus (KDE Plasma)**:
+  - KWin reports the HUD caption as `FreeFlow HUD — FreeFlow`. The KWin helper scripts now match the `FreeFlow HUD` caption prefix, so the bubble moves to the bottom center, stays above other windows, and keeps keyboard focus on the user's previous window.
+  - Hub window caption `FreeFlow` is never matched.
+- **Wayland Text Injection**:
+  - Clipboard paste via `/dev/uinput` Ctrl+V now works on KDE Wayland.
+  - On Wayland the dictated text stays on the clipboard (old clipboard is not restored). On other platforms the clipboard restore waits 1.5 s, so stale clipboard text is never pasted.
+  - Removed misleading "Injected text successfully" log lines; uinput logs now say delivery is not verified.
+- **Desktop Launcher Protection**:
+  - Autostart and desktop launcher helpers use the AppImage path only when it is FreeFlow itself.
+- **Quality Gate**: 45 automated unit and integration tests passing cleanly; live verified on KDE Plasma 6.8.4 Wayland.
+
 #### Version 1.2.3 (2026-11-13) — Anti-Slop UI Polish, Tactile Keycaps & Dialog Layout Refinements
 - **Anti-Slop Design & UI Unslop**:
   - Eliminated emoji pills (`🔁`), exclamation marks (`Injected!`), and promotional hype across HUD, Tray, Dashboard, Onboarding, and Dialogs.
