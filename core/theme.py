@@ -34,10 +34,46 @@ ACCENT_RED = "#FF5252"               # Error / Diagnostic alert
 ACCENT_RED_BG = "#2B0F13"
 ACCENT_RED_BORDER = "#FF5252"
 
+# Interactive State Surfaces
+PRIMARY_BLUE_HOVER = "#7EC5FF"
+PRIMARY_BLUE_PRESSED = "#3B9FFF"
+PRIMARY_BLUE_BG = "#162438"          # Tinted azure surface for selected states and badges
+INPUT_FOCUS_BG = "#1C1C22"
+ACCENT_GREEN_HOVER = "#0B3D2C"
+ACCENT_RED_HOVER = "#261114"
+ACCENT_RED_TEXT = "#FECACA"
+ACCENT_GREEN_TEXT = "#A7F3D0"
+PROGRESS_TRACK = DARK_CARD_BORDER
+PROGRESS_FILL = PRIMARY_BLUE
+PROGRESS_HEIGHT = 6
+
 # Typography Colors
 TEXT_PRIMARY = "#FFFFFF"             # Crisp high-contrast headline & body text
 TEXT_SECONDARY = "#9E9EA8"           # Muted secondary text & subheadings
 TEXT_TERTIARY = "#686874"            # Helper captions, labels & disabled indicators
+
+# ==============================================================================
+# 2. Spacing, Radius & Type Scale Tokens (4px grid)
+# ==============================================================================
+SPACE_XS = 4
+SPACE_SM = 8
+SPACE_MD = 12
+SPACE_LG = 16
+SPACE_XL = 20
+SPACE_XXL = 24
+
+RADIUS_SM = 4
+RADIUS_MD = 8
+RADIUS_LG = 12
+RADIUS_PILL = 16
+
+FONT_SIZE_TITLE = 22
+FONT_SIZE_CARD = 16
+FONT_SIZE_SECTION = 14
+FONT_SIZE_BODY = 13
+FONT_SIZE_SMALL = 12
+FONT_SIZE_MICRO = 11
+FONT_SIZE_BADGE = 10
 
 # Font Family Definitions
 FONT_SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Inter', 'Ubuntu', sans-serif"
@@ -76,6 +112,45 @@ def get_application_stylesheet() -> str:
         QFrame#SurfaceCard:hover {{
             border-color: {DARK_CARD_BORDER_HOVER};
         }}
+        /* Tabs and Group Boxes (Preferences dialog) */
+        QTabWidget::pane {{
+            border: 1px solid {DARK_CARD_BORDER};
+            border-radius: {RADIUS_LG}px;
+            background-color: {DARK_BACKGROUND};
+            top: -1px;
+        }}
+        QTabBar::tab {{
+            background-color: transparent;
+            color: {TEXT_SECONDARY};
+            border: none;
+            border-bottom: 2px solid transparent;
+            padding: 8px 14px;
+            font-size: {FONT_SIZE_SMALL}px;
+            font-weight: 500;
+        }}
+        QTabBar::tab:selected {{
+            color: {PRIMARY_BLUE};
+            border-bottom: 2px solid {PRIMARY_BLUE};
+        }}
+        QTabBar::tab:hover {{
+            color: {TEXT_PRIMARY};
+        }}
+        QGroupBox {{
+            background-color: {DARK_CARD};
+            border: 1px solid {DARK_CARD_BORDER};
+            border-radius: {RADIUS_LG}px;
+            margin-top: {SPACE_MD}px;
+            padding: {SPACE_LG}px {SPACE_MD}px {SPACE_MD}px {SPACE_MD}px;
+            font-size: {FONT_SIZE_BODY}px;
+            font-weight: 600;
+            color: {TEXT_PRIMARY};
+        }}
+        QGroupBox::title {{
+            subcontrol-origin: margin;
+            subcontrol-position: top left;
+            left: 14px;
+            padding: 0 6px;
+        }}
         /* Recovery & Alert Surfaces */
         QFrame#RecoveryCard {{
             background-color: {ACCENT_GREEN_BG};
@@ -94,13 +169,13 @@ def get_application_stylesheet() -> str:
             font-weight: 600;
         }}
         QPushButton#PrimaryAction:hover, QPushButton[variant="primary"]:hover, QPushButton.PrimaryBtn:hover {{
-            background-color: #7ec5ff;
-            border-color: #7ec5ff;
+            background-color: {PRIMARY_BLUE_HOVER};
+            border-color: {PRIMARY_BLUE_HOVER};
             color: #000000;
         }}
         QPushButton#PrimaryAction:pressed, QPushButton[variant="primary"]:pressed, QPushButton.PrimaryBtn:pressed {{
-            background-color: #3b9fff;
-            border-color: #3b9fff;
+            background-color: {PRIMARY_BLUE_PRESSED};
+            border-color: {PRIMARY_BLUE_PRESSED};
         }}
         /* Secondary & Ghost Buttons */
         QPushButton#GhostAction, QPushButton[variant="ghost"], QPushButton.SecondaryBtn {{
@@ -118,7 +193,26 @@ def get_application_stylesheet() -> str:
             color: #ffffff;
         }}
         QPushButton#GhostAction:pressed, QPushButton[variant="ghost"]:pressed, QPushButton.SecondaryBtn:pressed {{
-            background-color: #121216;
+            background-color: {DARK_SURFACE};
+        }}
+        QPushButton#DangerAction {{
+            background-color: {DARK_CARD};
+            color: {ACCENT_RED};
+            border: 1px solid {DARK_CARD_BORDER};
+            border-radius: {RADIUS_MD}px;
+            padding: 8px 16px;
+            font-size: {FONT_SIZE_BODY}px;
+            font-weight: 600;
+        }}
+        QPushButton#DangerAction:hover {{
+            background-color: {ACCENT_RED_HOVER};
+            border-color: {ACCENT_RED};
+            color: {TEXT_PRIMARY};
+        }}
+        QPushButton:disabled {{
+            color: {TEXT_TERTIARY};
+            background-color: {DARK_CARD};
+            border-color: {DARK_CARD_BORDER};
         }}
         /* Tactile Keycaps */
         QLabel.Keycap {{
@@ -133,19 +227,19 @@ def get_application_stylesheet() -> str:
             font-family: {FONT_MONO};
         }}
         /* Form inputs */
-        QLineEdit, QTextEdit, QComboBox {{
+        QLineEdit, QTextEdit, QComboBox, QSpinBox {{
             background-color: {DARK_CARD};
             color: {TEXT_PRIMARY};
             border: 1px solid {DARK_CARD_BORDER};
-            border-radius: 8px;
+            border-radius: {RADIUS_MD}px;
             padding: 8px 12px;
-            font-size: 13px;
+            font-size: {FONT_SIZE_BODY}px;
             selection-background-color: {PRIMARY_BLUE};
             selection-color: #000000;
         }}
-        QLineEdit:focus, QTextEdit:focus, QComboBox:focus {{
+        QLineEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus {{
             border: 1px solid {PRIMARY_BLUE};
-            background-color: #1c1c22;
+            background-color: {INPUT_FOCUS_BG};
         }}
         QCheckBox, QRadioButton {{
             color: {TEXT_SECONDARY};
@@ -185,6 +279,81 @@ def get_application_stylesheet() -> str:
             border: 1px solid {DARK_CARD_BORDER};
             border-radius: 6px;
             padding: 4px 8px;
-            font-size: 12px;
+            font-size: {FONT_SIZE_SMALL}px;
+        }}
+        /* Engine, Model Manager & Helpers */
+        QLabel#SectionTitle {{
+            font-size: {FONT_SIZE_SECTION}px;
+            font-weight: 600;
+            color: {TEXT_PRIMARY};
+        }}
+        QLabel#ModelName {{
+            font-size: {FONT_SIZE_BODY}px;
+            font-weight: 600;
+            color: {TEXT_PRIMARY};
+        }}
+        QLabel#FieldLabel {{
+            font-size: {FONT_SIZE_BODY}px;
+            font-weight: 500;
+            color: {TEXT_PRIMARY};
+        }}
+        QLabel#HelperText {{
+            font-size: {FONT_SIZE_SMALL}px;
+            color: {TEXT_SECONDARY};
+        }}
+        QLabel#MutedText {{
+            font-size: {FONT_SIZE_MICRO}px;
+            color: {TEXT_TERTIARY};
+        }}
+        QLabel#BadgeRecommended {{
+            background-color: {PRIMARY_BLUE_BG};
+            color: {PRIMARY_BLUE};
+            border: 1px solid {PRIMARY_BLUE};
+            border-radius: {RADIUS_MD}px;
+            padding: 1px 8px;
+            font-size: {FONT_SIZE_BADGE}px;
+            font-weight: 600;
+        }}
+        QLabel#StatusMuted {{
+            font-size: {FONT_SIZE_SMALL}px;
+            color: {TEXT_TERTIARY};
+        }}
+        QLabel#StatusActive {{
+            font-size: {FONT_SIZE_SMALL}px;
+            color: {PRIMARY_BLUE};
+            font-weight: 500;
+        }}
+        QLabel#StatusReady {{
+            font-size: {FONT_SIZE_SMALL}px;
+            color: {ACCENT_GREEN};
+            font-weight: 500;
+        }}
+        QLabel#StatusSelected {{
+            font-size: {FONT_SIZE_SMALL}px;
+            color: {PRIMARY_BLUE};
+            font-weight: 600;
+        }}
+        QLabel#StatusError {{
+            font-size: {FONT_SIZE_SMALL}px;
+            color: {ACCENT_RED};
+        }}
+        QFrame#ModelRow {{
+            background-color: {DARK_CARD};
+            border: 1px solid {DARK_CARD_BORDER};
+            border-radius: {RADIUS_MD}px;
+        }}
+        QFrame#ModelRow[selected="true"] {{
+            border-color: {PRIMARY_BLUE};
+        }}
+        QProgressBar#ModelProgress {{
+            background-color: {PROGRESS_TRACK};
+            border: none;
+            border-radius: 3px;
+            min-height: {PROGRESS_HEIGHT}px;
+            max-height: {PROGRESS_HEIGHT}px;
+        }}
+        QProgressBar#ModelProgress::chunk {{
+            background-color: {PROGRESS_FILL};
+            border-radius: 3px;
         }}
     """
