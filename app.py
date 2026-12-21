@@ -44,15 +44,17 @@ except ImportError:
     print("Error: PyQt6 is not installed. Please run './setup.sh' to install all dependencies.")
     sys.exit(1)
 
+from core import recording_store
 from core.autostart import ensure_desktop_launcher
 from core.config import AppConfig
 from core.groq_client import GroqWorker
 from core.transcriber import Transcriber, TranscriptionError, create_transcriber
 from core.history import HistoryManager
-from core.hotkey import HotkeyListener
+from core.hotkey import HotkeyListener, format_hotkey_combo
 from core.injector import TextInjector
 from core.platform import get_recovery_audio_path, is_linux
 from core.recorder import AudioRecorder
+from core.retranscribe import RetranscribeWorker
 from core.single_instance import SingleInstanceGuard
 from core.troubleshooting import diagnose_error, get_common_diagnostic, ErrorDiagnostic
 from core.updater import UpdateManager
@@ -108,6 +110,13 @@ class FreeFlowApplication(QObject):
         self.history = HistoryManager()
         self._record_start_time = 0.0
 
+        # Delete a saved recording older than the retention period (once at start)
+        try:
+            if getattr(self.config, "cleanup_enabled", True):
+                recording_store.cleanup_old(float(getattr(self.config, "recording_retention_hours", 24)))
+        except Exception as e:
+            logger.debug(f"Saved recording cleanup skipped: {e}")
+
         # Audio Recovery Buffer State (Protects against network/API failures on long recordings)
         self._recovery_audio_path: Optional[str] = None
         self._recovery_audio_duration: float = 0.0
@@ -132,6 +141,7 @@ class FreeFlowApplication(QObject):
         self.main_window = MainWindow(self.config, self.history)
         self._current_groq_worker: Optional[GroqWorker] = None
         self._transcriber: Optional[Transcriber] = None
+        self._current_retranscribe_worker: Optional[RetranscribeWorker] = None
 
         # 6. Wire Signals
         self._connect_signals()
@@ -173,6 +183,7 @@ class FreeFlowApplication(QObject):
         # Global Hotkey Triggers
         self.hotkey_listener.start_recording.connect(self.on_start_recording)
         self.hotkey_listener.stop_recording.connect(self.on_stop_recording)
+        self.hotkey_listener.retranscribe_requested.connect(self.on_retranscribe)
         self.hotkey_listener.error_occurred.connect(self.on_hotkey_error)
 
         # Live Audio Waveform Updates
@@ -350,8 +361,12 @@ class FreeFlowApplication(QObject):
             self.main_window.set_app_state("ready")
             return
 
-        # Mark recovery audio as successfully transcribed
+        # Mark recovery audio as successfully transcribed and delete the saved recording
         self._set_recovery_state(False)
+        try:
+            recording_store.mark_success()
+        except Exception as e:
+            logger.debug(f"Saved recording cleanup skipped: {e}")
 
         # Save to history
         self.history.add_entry(finalized_text, duration)
@@ -390,8 +405,11 @@ class FreeFlowApplication(QObject):
         self._set_recovery_state(has_recovery, self._recovery_audio_duration)
 
         if self.config.show_hud:
+            retry_hotkey = format_hotkey_combo(
+                getattr(self.config, "retranscribe_hotkey", "alt+shift+r") or "alt+shift+r"
+            )
             self.hud.set_error(
-                message=diagnostic.title,
+                message=recording_store.saved_retry_message(retry_hotkey) if has_recovery else diagnostic.title,
                 error_details=error_message,
                 recovery_available=has_recovery
             )
@@ -414,6 +432,40 @@ class FreeFlowApplication(QObject):
 
         # Spawn background transcription worker with saved audio file
         self._start_transcription(self._recovery_audio_path, self._recovery_audio_duration)
+
+    def on_retranscribe(self):
+        """Retranscribe the saved last recording (Alt+Shift+R) and inject it like a normal dictation."""
+        if not recording_store.has_recording():
+            logger.info("Retranscribe requested, but no saved recording exists.")
+            message = recording_store.no_recording_message()
+            if self.config.show_hud:
+                self.hud.set_state("done", message=message)
+            self.tray.notify_warning(message)
+            return
+
+        saved_path = str(recording_store.last_recording_path())
+        duration = recording_store.recording_duration(saved_path) or self._recovery_audio_duration
+        logger.info(f"Retranscribing saved recording ({duration:.2f}s)...")
+
+        if self.config.show_hud:
+            self.hud.set_state("transcribing", message="Retrying transcription...")
+        self.tray.set_state("transcribing")
+        self.main_window.set_app_state("transcribing")
+
+        self._current_retranscribe_worker = RetranscribeWorker(self.config, saved_path)
+        self._current_retranscribe_worker.completed.connect(
+            lambda text: self._on_retranscribe_completed(text, duration)
+        )
+        self._current_retranscribe_worker.error.connect(self._on_groq_error)
+        self._current_retranscribe_worker.start()
+
+    def _on_retranscribe_completed(self, finalized_text: str, duration: float):
+        """Inject retranscribed text through the normal dictation path, then delete the saved file."""
+        try:
+            recording_store.mark_success()
+        except Exception as e:
+            logger.debug(f"Saved recording cleanup skipped: {e}")
+        self._on_transcription_completed(finalized_text, duration)
 
     def _set_recovery_state(self, available: bool, duration: float = 0.0):
         """Update UI affordances across Tray, MainWindow, and HUD when recovery audio state changes."""

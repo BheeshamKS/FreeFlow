@@ -23,9 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Fallback decision helper (`core/fallback.py`) for network, auth and too-large Groq errors when fallback is enabled and a local model is ready.
   - Models are stored in `~/.cache/freeflow/models` (`$XDG_CACHE_HOME/freeflow/models`).
 - **Dependency check on Python 3.14**: `pip install faster-whisper` installs cleanly on Python 3.14.10 (`faster-whisper 1.2.1`, `ctranslate2 4.9.4` cp314 wheel, `onnxruntime 1.32.0` cp314 wheel). The offline engine stays an optional dependency and is not added to `requirements.txt`.
+- **Long recording safety**: recordings stream directly to `~/.cache/freeflow/last_recording.wav` (folder `0700`, file `0600`) while recording, so a crash keeps every frame recorded so far. The WAV header is refreshed on every write.
+- **Retranscribe hotkey (Alt+Shift+R)**: a second configurable hotkey (`retranscribe_hotkey`, default `alt+shift+r`) re-runs the saved recording through the current engine and injects the text like a normal dictation. It refuses to register when it equals the main hotkey or clashes with a common KDE shortcut. With no saved recording, the HUD shows a short `No saved recording` message.
+- **Saved recording retention**: failed transcriptions keep the audio file. `mark_success()` deletes it after the next successful transcription; `cleanup_old(retention_hours)` deletes leftover files older than `recording_retention_hours` (default 24 h) once at app start and never deletes a file that succeeded in the current session before it is marked.
+- **Large uploads for Groq**: WAV is encoded to FLAC when `ffmpeg` is available (WAV fallback when not), then split at silences with a small overlap when still above Groq's 25 MB direct-upload limit (verified in Groq docs). Chunks are transcribed in stable order and joined; `TranscriptionError(kind="too_large")` is raised only when no chunking is possible.
 
 ### Changed
 - **App Transcription Path**: `app.py` now obtains its backend through `create_transcriber(config)` and caches it until settings change; `GroqWorker` accepts the shared transcriber while keeping its existing signals and recovery buffer. Custom vocabulary is passed as the Groq transcription `prompt` when the Groq backend is active.
+- HUD error text for a saved recording now reads `Saved. Alt+Shift+R to retry` (helper `core.recording_store.saved_retry_message()`), while the Retry and Solutions buttons stay available.
 
 ---
 
