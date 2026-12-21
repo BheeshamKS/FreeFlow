@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Transcriber Interface (`core/transcriber.py`)**: Shared `Transcriber` base class, typed `TranscriptionError` with kinds (`network`, `auth`, `too_large`, `model_missing`, `unknown`), `GroqTranscriber` backend using the existing Groq logic, and a `create_transcriber(config)` factory. Unknown or missing `engine` values fall back to Groq; missing offline engine or model raises `kind="model_missing"` instead of crashing the app.
+- **Optional Light Cleanup (`core/cleanup.py`)**: Dependency-free `clean_text()` removes `um` / `uh` fillers and fixes basic sentence capitalization when `cleanup_enabled` is on (default off).
+- **New Config Fields**: `engine`, `local_model`, `vad_filter`, `fallback_enabled`, `output_style`, `custom_vocabulary`, `retranscribe_hotkey`, `recording_retention_hours`, and `cleanup_enabled`, all with safe defaults so old config files still load.
+
+### Changed
+- **App Transcription Path**: `app.py` now obtains its backend through `create_transcriber(config)` and caches it until settings change; `GroqWorker` accepts the shared transcriber while keeping its existing signals and recovery buffer. Custom vocabulary is passed as the Groq transcription `prompt` when the Groq backend is active.
+
+---
+
 ## [1.2.4] - 2026-12-21
 
 ### Fixed

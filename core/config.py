@@ -57,6 +57,21 @@ class AppConfig:
     # Groq API Configuration
     groq_api_key: str = ""
     transcription_model: str = "whisper-large-v3"
+
+    # Transcription Engine & Offline Model Settings
+    engine: str = "groq"                         # "groq" (default) or "local"
+    local_model: str = ""                        # Selected offline model name
+    vad_filter: bool = True                      # Strip silence on local engine
+    fallback_enabled: bool = True                # Fall back to local when Groq fails
+
+    # Output / Vocabulary Settings
+    output_style: str = "native"                 # "native", "roman_urdu" or "hinglish"
+    custom_vocabulary: str = ""                 # Prompt hint for names and tech terms
+
+    # Recording & Cleanup Settings
+    retranscribe_hotkey: str = "alt+shift+r"      # Retry hotkey for saved audio
+    recording_retention_hours: int = 24          # Hours to keep untranscribed audio
+    cleanup_enabled: bool = False                # Light filler/caps cleanup (default off)
     
     # LLM Text Formatting (Disabled by default: Whisper-large-v3 produces excellent native punctuation & capitalization)
     format_text: bool = False
@@ -99,7 +114,7 @@ class AppConfig:
     last_update_check: float = 0.0          # Unix timestamp of last update check
     
     @classmethod
-    def load(cls) -> "AppConfig":
+    def load(cls, settings=None) -> "AppConfig":
         """Load configuration from QSettings, falling back to environment variables."""
         cfg = cls()
         
@@ -108,10 +123,10 @@ class AppConfig:
         if env_key:
             cfg.groq_api_key = env_key
 
-        if QSettings is None:
+        if settings is None and QSettings is None:
             return cfg
 
-        s = QSettings("FreeFlow", "FreeFlow")
+        s = settings if settings is not None else QSettings("FreeFlow", "FreeFlow")
         
         # If QSettings has stored key, prioritize or use it
         stored_key = s.value("groq_api_key", "", type=str).strip()
@@ -121,6 +136,31 @@ class AppConfig:
             cfg.groq_api_key = s.value("groq_api_key", "", type=str)
             
         cfg.transcription_model = str(s.value("transcription_model", cfg.transcription_model))
+
+        # Engine & offline settings (safe defaults for old config files)
+        engine_val = s.value("engine", cfg.engine)
+        cfg.engine = (str(engine_val).strip().lower() if engine_val is not None else cfg.engine) or "groq"
+        local_model_val = s.value("local_model", cfg.local_model)
+        cfg.local_model = str(local_model_val) if local_model_val is not None else ""
+        cfg.vad_filter = _parse_bool(s.value("vad_filter"), cfg.vad_filter)
+        cfg.fallback_enabled = _parse_bool(s.value("fallback_enabled"), cfg.fallback_enabled)
+
+        # Output & vocabulary settings
+        style_val = s.value("output_style", cfg.output_style)
+        style = str(style_val).strip().lower() if style_val is not None else cfg.output_style
+        cfg.output_style = style if style in ("native", "roman_urdu", "hinglish") else "native"
+        vocab_val = s.value("custom_vocabulary", cfg.custom_vocabulary)
+        cfg.custom_vocabulary = str(vocab_val) if vocab_val is not None else ""
+
+        # Recording & cleanup settings
+        retry_val = s.value("retranscribe_hotkey", cfg.retranscribe_hotkey)
+        cfg.retranscribe_hotkey = (str(retry_val).strip() if retry_val is not None else "") or cfg.retranscribe_hotkey
+        try:
+            cfg.recording_retention_hours = int(s.value("recording_retention_hours", cfg.recording_retention_hours))
+        except (ValueError, TypeError):
+            cfg.recording_retention_hours = cls().recording_retention_hours
+        cfg.cleanup_enabled = _parse_bool(s.value("cleanup_enabled"), cfg.cleanup_enabled)
+
         cfg.format_text = _parse_bool(s.value("format_text"), cfg.format_text)
         cfg.format_model = str(s.value("format_model", cfg.format_model))
         cfg.system_prompt = str(s.value("system_prompt", cfg.system_prompt))
@@ -156,14 +196,24 @@ class AppConfig:
         
         return cfg
 
-    def save(self) -> None:
+    def save(self, settings=None) -> None:
         """Persist current settings to QSettings."""
-        if QSettings is None:
+        if settings is None and QSettings is None:
             return
             
-        s = QSettings("FreeFlow", "FreeFlow")
+        s = settings if settings is not None else QSettings("FreeFlow", "FreeFlow")
         s.setValue("groq_api_key", self.groq_api_key)
         s.setValue("transcription_model", self.transcription_model)
+
+        s.setValue("engine", self.engine)
+        s.setValue("local_model", self.local_model)
+        s.setValue("vad_filter", self.vad_filter)
+        s.setValue("fallback_enabled", self.fallback_enabled)
+        s.setValue("output_style", self.output_style)
+        s.setValue("custom_vocabulary", self.custom_vocabulary)
+        s.setValue("retranscribe_hotkey", self.retranscribe_hotkey)
+        s.setValue("recording_retention_hours", self.recording_retention_hours)
+        s.setValue("cleanup_enabled", self.cleanup_enabled)
         s.setValue("format_text", self.format_text)
         s.setValue("format_model", self.format_model)
         s.setValue("system_prompt", self.system_prompt)
