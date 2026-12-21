@@ -17,7 +17,8 @@ try:
     from PyQt6.QtWidgets import (
         QDialog, QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget,
         QPushButton, QLabel, QLineEdit, QRadioButton, QButtonGroup,
-        QCheckBox, QFrame, QMessageBox, QApplication
+        QCheckBox, QFrame, QMessageBox, QApplication, QComboBox,
+        QSizePolicy
     )
 except ImportError:
     class QDialog:
@@ -32,10 +33,15 @@ from core.autostart import set_autostart
 from core.theme import (
     DARK_BACKGROUND, DARK_SURFACE, DARK_CARD, DARK_CARD_HOVER,
     DARK_CARD_BORDER, DARK_CARD_BORDER_HOVER, PRIMARY_BLUE,
+    PRIMARY_BLUE_BG, INPUT_FOCUS_BG,
     ACCENT_GREEN, ACCENT_VIOLET, ACCENT_RED,
-    TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY
+    TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
+    SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, SPACE_XL, SPACE_XXL,
+    RADIUS_MD, RADIUS_LG, FONT_SIZE_TITLE, FONT_SIZE_CARD,
+    FONT_SIZE_SECTION, FONT_SIZE_BODY, FONT_SIZE_SMALL, FONT_SIZE_MICRO, FONT_SIZE_BADGE
 )
 from ui.shortcut_recorder import ShortcutRecorderWidget
+from ui.engine_ui import load_catalog, normalize_model, get_recommendation
 
 logger = logging.getLogger("FreeFlow.Onboarding")
 
@@ -134,10 +140,28 @@ class OnboardingWizard(QDialog):
 
     wizard_completed = pyqtSignal(object) if QDialog is not None else None
 
-    def __init__(self, config: AppConfig, parent=None):
+    def __init__(self, config: AppConfig, parent=None, catalog=None, recommendation=None):
         super().__init__(parent)
         self.config = config
         self.current_step = 0
+
+        # Engine choice and offline recommendation (computed defensively)
+        self._engine = "local" if str(getattr(config, "engine", "groq") or "groq").lower() == "local" else "groq"
+        if catalog is not None:
+            self._catalog = [normalize_model(m) for m in catalog]
+        else:
+            self._catalog = load_catalog()
+        self._catalog = [m for m in self._catalog if m.get("id")]
+        if not self._catalog:
+            self._catalog = [normalize_model(m) for m in load_catalog()]
+        rec = recommendation if recommendation is not None else get_recommendation(config, catalog=self._catalog)
+        self._recommended_id = str(rec.get("id", "") or "")
+        valid_ids = [m["id"] for m in self._catalog]
+        if self._recommended_id not in valid_ids:
+            self._recommended_id = valid_ids[0] if valid_ids else "small"
+        self._recommended_reason = str(rec.get("reason", "") or "")
+        selected_model = str(getattr(config, "local_model", "") or "").strip()
+        self._offline_selected_id = selected_model if selected_model in valid_ids else self._recommended_id
 
         self.setWindowTitle("Welcome to FreeFlow")
         self.setFixedSize(780, 600)
@@ -161,14 +185,18 @@ class OnboardingWizard(QDialog):
         # 2. Main Step Stack
         self.stack = QStackedWidget(self)
         self.step_welcome = self._build_step_welcome()
+        self.step_choice = self._build_step_choice()
         self.step_engine = self._build_step_engine()
+        self.step_offline = self._build_step_offline()
         self.step_shortcut = self._build_step_shortcut()
         self.step_finish = self._build_step_finish()
 
         self.stack.addWidget(self.step_welcome)   # 0
-        self.stack.addWidget(self.step_engine)    # 1
-        self.stack.addWidget(self.step_shortcut)  # 2
-        self.stack.addWidget(self.step_finish)    # 3
+        self.stack.addWidget(self.step_choice)    # 1
+        self.stack.addWidget(self.step_engine)    # 2 (Groq API key)
+        self.stack.addWidget(self.step_offline)   # 3 (Offline model)
+        self.stack.addWidget(self.step_shortcut)  # 4
+        self.stack.addWidget(self.step_finish)    # 5
         root.addWidget(self.stack)
 
         # 3. Bottom Navigation Bar
@@ -196,21 +224,38 @@ class OnboardingWizard(QDialog):
             QFrame#SurfaceCard, QFrame[surface="true"] {{
                 background-color: {DARK_CARD};
                 border: 1px solid {DARK_CARD_BORDER};
-                border-radius: 12px;
+                border-radius: {RADIUS_LG}px;
             }}
-            QLineEdit {{
+            QLineEdit, QComboBox {{
                 background-color: {DARK_CARD};
                 color: {TEXT_PRIMARY};
                 border: 1px solid {DARK_CARD_BORDER};
-                border-radius: 8px;
+                border-radius: {RADIUS_MD}px;
                 padding: 9px 12px;
-                font-size: 13px;
+                font-size: {FONT_SIZE_BODY}px;
                 selection-background-color: {PRIMARY_BLUE};
                 selection-color: #000000;
             }}
-            QLineEdit:focus {{
+            QLineEdit:focus, QComboBox:focus {{
                 border: 1px solid {PRIMARY_BLUE};
-                background-color: #1c1c22;
+                background-color: {INPUT_FOCUS_BG};
+            }}
+            QLabel#BadgeRecommended {{
+                background-color: {PRIMARY_BLUE_BG};
+                color: {PRIMARY_BLUE};
+                border: 1px solid {PRIMARY_BLUE};
+                border-radius: {RADIUS_MD}px;
+                padding: 1px 8px;
+                font-size: {FONT_SIZE_BADGE}px;
+                font-weight: 600;
+            }}
+            QLabel#HelperText {{
+                font-size: {FONT_SIZE_SMALL}px;
+                color: {TEXT_SECONDARY};
+            }}
+            QLabel#MutedText {{
+                font-size: {FONT_SIZE_MICRO}px;
+                color: {TEXT_TERTIARY};
             }}
             QCheckBox, QRadioButton {{
                 color: {TEXT_SECONDARY};
@@ -259,19 +304,19 @@ class OnboardingWizard(QDialog):
 
         layout.addStretch()
 
-        # Step indicator pills
+        # Step indicator pills (mapped to stack stages)
         self.step_buttons: List[StepPillButton] = []
-        step_names = ["Welcome", "Speech Engine", "Shortcut", "Preferences"]
+        step_defs = [(0, "Welcome"), (1, "Speech Engine"), (4, "Shortcut"), (5, "Preferences")]
         stepper_box = QHBoxLayout()
         stepper_box.setSpacing(6)
 
-        for i, name in enumerate(step_names):
+        for i, (target_step, name) in enumerate(step_defs):
             if i > 0:
                 arrow = QLabel("›")
-                arrow.setStyleSheet("color: #3f3f46; font-size: 14px; margin: 0 2px;")
+                arrow.setStyleSheet(f"color: {TEXT_TERTIARY}; font-size: {FONT_SIZE_SECTION}px; margin: 0 2px;")
                 stepper_box.addWidget(arrow)
 
-            btn = StepPillButton(i, f"{i+1} {name}", self)
+            btn = StepPillButton(target_step, f"{i+1} {name}", self)
             btn.step_clicked.connect(self._jump_to_step)
             stepper_box.addWidget(btn)
             self.step_buttons.append(btn)
@@ -362,36 +407,76 @@ class OnboardingWizard(QDialog):
 
         return bar
 
+    def _sequence(self) -> List[int]:
+        detail_step = 2 if self._engine == "groq" else 3
+        return [0, 1, detail_step, 4, 5]
+
+    def _stage_for_step(self, step: int) -> int:
+        if step == 0:
+            return 0
+        if step in (1, 2, 3):
+            return 1
+        if step == 4:
+            return 2
+        return 3
+
     def _update_step_state(self):
         self.stack.setCurrentIndex(self.current_step)
 
         # Update step pills
-        for i, btn in enumerate(self.step_buttons):
-            btn.set_state(is_active=(i == self.current_step), is_completed=(i < self.current_step))
+        active_stage = self._stage_for_step(self.current_step)
+        for btn in self.step_buttons:
+            target_stage = self._stage_for_step(btn.step_idx)
+            btn.set_state(is_active=(target_stage == active_stage), is_completed=(target_stage < active_stage))
 
         # Button states
         self.btn_back.setVisible(self.current_step > 0)
-        if self.current_step == 3:
+        if self.current_step == 5:
             self.btn_next.setText("Complete Setup")
             self.btn_skip.setVisible(False)
         else:
             self.btn_next.setText("Continue →")
             self.btn_skip.setVisible(True)
 
+        if hasattr(self, "lbl_summary_engine"):
+            self._refresh_summary_engine()
+        if hasattr(self, "lbl_offline_model"):
+            self._refresh_offline_labels()
+
     def _jump_to_step(self, step_idx: int):
-        # Allow navigating to previously completed steps or next step
-        if step_idx <= self.current_step or step_idx == self.current_step + 1:
+        sequence = self._sequence()
+        if step_idx not in sequence or self.current_step not in sequence:
+            return
+        current_pos = sequence.index(self.current_step)
+        target_pos = sequence.index(step_idx)
+        if target_pos <= current_pos or target_pos == current_pos + 1:
             self.current_step = step_idx
             self._update_step_state()
 
     def _on_back(self):
-        if self.current_step > 0:
+        sequence = self._sequence()
+        if self.current_step in sequence:
+            pos = sequence.index(self.current_step)
+            if pos > 0:
+                self.current_step = sequence[pos - 1]
+        elif self.current_step > 0:
             self.current_step -= 1
-            self._update_step_state()
+        self._update_step_state()
 
     def _on_next(self):
-        # Validate current step before advancing
+        sequence = self._sequence()
+
         if self.current_step == 1:
+            self._engine = "local" if self.radio_engine_offline.isChecked() else "groq"
+            try:
+                self.config.engine = self._engine
+                if self._engine == "local":
+                    self.config.local_model = self._offline_selected_id
+            except Exception:
+                pass
+
+        # Validate current step before advancing
+        elif self.current_step == 2 and self._engine == "groq":
             key = self.input_api_key.text().strip()
             if not key:
                 ans = QMessageBox.question(
@@ -404,17 +489,31 @@ class OnboardingWizard(QDialog):
                     return
             self.config.groq_api_key = key
 
-        elif self.current_step == 2:
+        elif self.current_step == 3 and self._engine == "local":
+            try:
+                self.config.engine = "local"
+                self.config.local_model = self._offline_selected_id
+            except Exception:
+                pass
+
+        elif self.current_step == 4:
             self.config.hotkey_modifier = self.shortcut_widget.modifier
             self.config.hotkey_key = self.shortcut_widget.key
             self.config.hotkey_mode = "hold" if self.radio_hold.isChecked() else "toggle"
             self.config.show_hud = self.chk_show_hud.isChecked()
 
-        elif self.current_step == 3:
+        elif self.current_step == 5:
             self._finish_onboarding()
             return
 
-        self.current_step += 1
+        if self.current_step in sequence:
+            pos = sequence.index(self.current_step)
+            if pos + 1 < len(sequence):
+                self.current_step = sequence[pos + 1]
+            else:
+                self.current_step += 1
+        else:
+            self.current_step += 1
         self._update_step_state()
 
     def _skip_wizard(self):
@@ -432,6 +531,9 @@ class OnboardingWizard(QDialog):
         self.config.autostart = self.chk_autostart.isChecked()
         self.config.start_minimized = self.chk_start_minimized.isChecked()
         self.config.close_to_tray = self.chk_close_to_tray.isChecked()
+        self.config.engine = self._engine
+        if self._engine == "local":
+            self.config.local_model = self._offline_selected_id
         self.config.first_run_completed = True
 
         set_autostart(self.config.autostart, self.config.start_minimized)
@@ -443,6 +545,210 @@ class OnboardingWizard(QDialog):
             self.wizard_completed.emit(self.config)
 
         self.accept()
+
+    # --------------------------------------------------------------------------
+    # Step 2: Speech Engine Choice (Groq vs Offline)
+    # --------------------------------------------------------------------------
+    def _build_step_choice(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(SPACE_XXL + SPACE_SM, SPACE_XXL + SPACE_XS, SPACE_XXL + SPACE_SM, SPACE_XXL)
+        layout.setSpacing(SPACE_LG)
+
+        t = QLabel("Choose Your Speech Engine")
+        t.setStyleSheet(f"font-size: {FONT_SIZE_TITLE}px; font-weight: 600; color: {TEXT_PRIMARY};")
+        layout.addWidget(t)
+
+        sub = QLabel("Pick how FreeFlow transcribes your speech. You can change this later in Settings.")
+        sub.setWordWrap(True)
+        sub.setStyleSheet(f"font-size: {FONT_SIZE_BODY}px; color: {TEXT_SECONDARY};")
+        layout.addWidget(sub)
+
+        self.bg_engine = QButtonGroup(self)
+        self.radio_engine_groq = QRadioButton()
+        self.radio_engine_offline = QRadioButton()
+        self.bg_engine.addButton(self.radio_engine_groq)
+        self.bg_engine.addButton(self.radio_engine_offline)
+        if self._engine == "local":
+            self.radio_engine_offline.setChecked(True)
+        else:
+            self.radio_engine_groq.setChecked(True)
+
+        cards = QHBoxLayout()
+        cards.setSpacing(SPACE_LG)
+        card_groq = self._build_engine_choice_card(
+            self.radio_engine_groq,
+            "Groq (needs API key)",
+            "Cloud transcription. Fast setup, no model download.",
+        )
+        card_offline = self._build_engine_choice_card(
+            self.radio_engine_offline,
+            "Offline (download a model)",
+            "Runs on this computer. No API key needed.",
+        )
+        cards.addWidget(card_groq, 1)
+        cards.addWidget(card_offline, 1)
+        layout.addLayout(cards)
+        layout.addStretch()
+
+        self.radio_engine_groq.toggled.connect(self._on_engine_selected)
+        return page
+
+    def _build_engine_choice_card(self, radio, title: str, description: str) -> QFrame:
+        card = QFrame()
+        card.setObjectName("SurfaceCard")
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(SPACE_XL, SPACE_LG, SPACE_XL, SPACE_LG)
+        card_layout.setSpacing(SPACE_SM)
+
+        radio.setText(title)
+        radio.setCursor(Qt.CursorShape.PointingHandCursor)
+        radio.setStyleSheet(f"""
+            QRadioButton {{
+                color: {TEXT_PRIMARY};
+                font-size: {FONT_SIZE_SECTION}px;
+                font-weight: 600;
+                spacing: {SPACE_SM}px;
+            }}
+            QRadioButton::indicator {{
+                width: 16px;
+                height: 16px;
+                background-color: {DARK_CARD};
+                border: 1px solid {DARK_CARD_BORDER};
+                border-radius: {RADIUS_MD}px;
+            }}
+            QRadioButton::indicator:checked {{
+                background-color: {PRIMARY_BLUE};
+                border-color: {PRIMARY_BLUE};
+            }}
+        """)
+        card_layout.addWidget(radio)
+
+        desc = QLabel(description)
+        desc.setWordWrap(True)
+        desc.setStyleSheet(f"font-size: {FONT_SIZE_SMALL}px; color: {TEXT_SECONDARY};")
+        card_layout.addWidget(desc)
+        card_layout.addStretch()
+        return card
+
+    def _on_engine_selected(self, _checked: bool = False):
+        self._engine = "local" if self.radio_engine_offline.isChecked() else "groq"
+        self._update_step_state()
+
+    # --------------------------------------------------------------------------
+    # Step 3b: Offline Model Selection
+    # --------------------------------------------------------------------------
+    def _offline_model_entry(self) -> dict:
+        for entry in self._catalog:
+            if entry["id"] == self._offline_selected_id:
+                return entry
+        return self._catalog[0] if self._catalog else {
+            "id": "small", "name": "Small", "size": "~250 MB", "notes": ""
+        }
+
+    def _build_step_offline(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(SPACE_XXL + SPACE_SM, SPACE_XXL + SPACE_XS, SPACE_XXL + SPACE_SM, SPACE_XXL)
+        layout.setSpacing(SPACE_LG)
+
+        t = QLabel("Offline Model")
+        t.setStyleSheet(f"font-size: {FONT_SIZE_TITLE}px; font-weight: 600; color: {TEXT_PRIMARY};")
+        layout.addWidget(t)
+
+        sub = QLabel("FreeFlow runs this model on your computer. Download it in Settings after setup.")
+        sub.setWordWrap(True)
+        sub.setStyleSheet(f"font-size: {FONT_SIZE_BODY}px; color: {TEXT_SECONDARY};")
+        layout.addWidget(sub)
+
+        card = QFrame()
+        card.setObjectName("SurfaceCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(SPACE_XL, SPACE_LG, SPACE_XL, SPACE_LG)
+        card_layout.setSpacing(SPACE_SM)
+
+        top = QHBoxLayout()
+        top.setSpacing(SPACE_SM)
+        self.lbl_offline_model = QLabel("")
+        self.lbl_offline_model.setStyleSheet(f"font-size: {FONT_SIZE_CARD}px; font-weight: 600; color: {TEXT_PRIMARY};")
+        top.addWidget(self.lbl_offline_model)
+
+        self.lbl_offline_badge = QLabel("Recommended")
+        self.lbl_offline_badge.setObjectName("BadgeRecommended")
+        top.addWidget(self.lbl_offline_badge)
+        top.addStretch()
+
+        self.lbl_offline_size = QLabel("")
+        self.lbl_offline_size.setStyleSheet(f"font-size: {FONT_SIZE_BODY}px; color: {TEXT_SECONDARY};")
+        top.addWidget(self.lbl_offline_size)
+        card_layout.addLayout(top)
+
+        self.lbl_offline_note = QLabel("")
+        self.lbl_offline_note.setObjectName("HelperText")
+        self.lbl_offline_note.setWordWrap(True)
+        card_layout.addWidget(self.lbl_offline_note)
+
+        self.lbl_offline_reason = QLabel("")
+        self.lbl_offline_reason.setObjectName("MutedText")
+        self.lbl_offline_reason.setWordWrap(True)
+        card_layout.addWidget(self.lbl_offline_reason)
+
+        card_layout.addSpacing(SPACE_SM)
+        lbl_pick = QLabel("Model")
+        lbl_pick.setStyleSheet(f"font-size: {FONT_SIZE_BODY}px; font-weight: 500; color: {TEXT_PRIMARY};")
+        card_layout.addWidget(lbl_pick)
+
+        self.combo_offline_model = QComboBox()
+        for entry in self._catalog:
+            label = entry["name"]
+            if entry.get("size"):
+                label = f"{label} ({entry['size']})"
+            self.combo_offline_model.addItem(label, entry["id"])
+        idx = self.combo_offline_model.findData(self._offline_selected_id)
+        if idx >= 0:
+            self.combo_offline_model.setCurrentIndex(idx)
+        self.combo_offline_model.currentIndexChanged.connect(self._on_offline_model_changed)
+        card_layout.addWidget(self.combo_offline_model)
+
+        layout.addWidget(card)
+        layout.addStretch()
+        self._refresh_offline_labels()
+        return page
+
+    def _refresh_offline_labels(self):
+        entry = self._offline_model_entry()
+        self.lbl_offline_model.setText(entry.get("name") or entry.get("id") or "")
+        self.lbl_offline_size.setText(entry.get("size", ""))
+        self.lbl_offline_note.setText(entry.get("notes", ""))
+        self.lbl_offline_note.setVisible(bool(entry.get("notes")))
+        is_recommended = entry.get("id") == self._recommended_id
+        self.lbl_offline_badge.setVisible(is_recommended)
+        if is_recommended:
+            self.lbl_offline_reason.setText(self._recommended_reason)
+        else:
+            rec_entry = next((m for m in self._catalog if m["id"] == self._recommended_id), None)
+            rec_name = rec_entry.get("name") if rec_entry else self._recommended_id
+            if self._recommended_reason:
+                self.lbl_offline_reason.setText(f"{rec_name} is recommended. {self._recommended_reason}")
+            else:
+                self.lbl_offline_reason.setText(f"{rec_name} is recommended.")
+        self.lbl_offline_reason.setVisible(bool(self.lbl_offline_reason.text()))
+
+    def _on_offline_model_changed(self, idx: int):
+        model_id = self.combo_offline_model.itemData(idx)
+        if model_id:
+            self._offline_selected_id = str(model_id)
+            self._refresh_offline_labels()
+
+    def _refresh_summary_engine(self):
+        if not hasattr(self, "lbl_summary_engine"):
+            return
+        if self._engine == "local":
+            entry = self._offline_model_entry()
+            self.lbl_summary_engine.setText(f"Offline ({entry.get('name', self._offline_selected_id)})")
+        else:
+            self.lbl_summary_engine.setText("Groq Whisper Large v3")
 
     # --------------------------------------------------------------------------
     # Step 1: Welcome & Architectural Overview
@@ -790,9 +1096,9 @@ class OnboardingWizard(QDialog):
         s1_lbl = QLabel("Speech engine")
         s1_lbl.setStyleSheet(f"font-size: 11px; font-weight: 500; color: {TEXT_TERTIARY};")
         s1.addWidget(s1_lbl)
-        s1_val = QLabel("Groq Whisper Large v3")
-        s1_val.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {TEXT_PRIMARY};")
-        s1.addWidget(s1_val)
+        self.lbl_summary_engine = QLabel("Groq Whisper Large v3")
+        self.lbl_summary_engine.setStyleSheet(f"font-size: {FONT_SIZE_BODY}px; font-weight: 600; color: {TEXT_PRIMARY};")
+        s1.addWidget(self.lbl_summary_engine)
         sc_layout.addLayout(s1)
 
         s2 = QVBoxLayout()

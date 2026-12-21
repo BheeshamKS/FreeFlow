@@ -923,6 +923,20 @@ class MainWindow(QMainWindow):
         a_layout.addWidget(hint)
         layout.addWidget(card_api)
 
+        # 5b. Offline Engine, Models, Output & Recording Sections
+        from ui.settings import EngineSection, ModelsSection, OutputSection, RecordingSection
+        self.engine_section = EngineSection(self.config)
+        layout.addWidget(self.engine_section)
+
+        self.models_section = ModelsSection(self.config, recommended_id=self.engine_section.recommended_id)
+        layout.addWidget(self.models_section)
+
+        self.output_section = OutputSection(self.config)
+        layout.addWidget(self.output_section)
+
+        self.recording_section = RecordingSection(self.config)
+        layout.addWidget(self.recording_section)
+
         # 6. Setup Wizard Section
         card_wizard = self._create_section_card("First-Time Setup Guide")
         w_layout = card_wizard.layout()
@@ -992,6 +1006,14 @@ class MainWindow(QMainWindow):
         self.radio_update_auto.toggled.connect(self._save_settings)
         self.radio_update_ask.toggled.connect(self._save_settings)
         self.input_key.editingFinished.connect(self._save_settings)
+        self.input_key.textChanged.connect(
+            lambda text: self.output_section.set_has_api_key(bool(text.strip()))
+        )
+        self.engine_section.changed.connect(self._save_settings)
+        self.models_section.changed.connect(self._save_settings)
+        self.output_section.changed.connect(self._save_settings)
+        self.recording_section.changed.connect(self._save_settings)
+        self.output_section.output_style_changed.connect(self._on_output_style_changed)
 
         layout.addStretch()
         scroll.setWidget(container)
@@ -1023,7 +1045,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "shortcut_recorder"):
             self.shortcut_recorder.modifier = self.config.hotkey_modifier
             self.shortcut_recorder.key = self.config.hotkey_key
-            self.shortcut_recorder._render_badges()
+            self.shortcut_recorder._update_badges()
         if hasattr(self, "input_key"):
             self.input_key.setText(self.config.groq_api_key)
         if self.settings_changed:
@@ -1208,6 +1230,13 @@ class MainWindow(QMainWindow):
         self.config.auto_update_mode = "auto" if self.radio_update_auto.isChecked() else "ask"
 
         set_autostart(self.config.autostart, self.config.start_minimized)
+
+        if hasattr(self, "output_section"):
+            self.output_section.apply_to_config(self.config)
+            self.recording_section.apply_to_config(self.config)
+            self.engine_section.apply_to_config(self.config)
+            self.models_section.apply_to_config(self.config)
+
         self.config.save()
 
         hk_str = self.config.get_display_hotkey()
@@ -1216,6 +1245,15 @@ class MainWindow(QMainWindow):
 
         if self.settings_changed:
             self.settings_changed.emit(self.config)
+
+    def _on_output_style_changed(self, style: str):
+        """Refresh the hardware/model recommendation when the output language changes."""
+        from ui.engine_ui import get_recommendation
+        rec = get_recommendation(self.config, output_style=style)
+        if hasattr(self, "engine_section"):
+            self.engine_section.set_recommendation(rec)
+        if hasattr(self, "models_section"):
+            self.models_section.set_recommended(rec["id"])
 
     def closeEvent(self, event):
         if self.config.close_to_tray:

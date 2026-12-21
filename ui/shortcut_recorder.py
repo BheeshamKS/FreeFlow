@@ -86,11 +86,22 @@ class ShortcutRecorderWidget(QWidget):
 
     shortcut_changed = pyqtSignal(str, str) if QWidget is not None else None  # (modifier_str, key_str)
 
-    def __init__(self, modifier: str = "KEY_LEFTALT", key: str = "KEY_R", parent=None):
+    def __init__(
+        self,
+        modifier: str = "KEY_LEFTALT",
+        key: str = "KEY_R",
+        parent=None,
+        reset_modifier: Optional[str] = None,
+        reset_key: Optional[str] = None,
+        allow_multiple_modifiers: bool = False,
+    ):
         super().__init__(parent)
         self.modifier = modifier
         self.key = key
         self.is_recording = False
+        self.allow_multiple_modifiers = allow_multiple_modifiers
+        self._reset_modifier = reset_modifier or "KEY_LEFTALT"
+        self._reset_key = reset_key or "KEY_R"
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -187,15 +198,20 @@ class ShortcutRecorderWidget(QWidget):
                 item.widget().deleteLater()
 
         parts = []
-        mod = self.modifier.upper()
-        if "ALT" in mod:
-            parts.append("Alt")
-        elif "CTRL" in mod:
-            parts.append("Ctrl")
-        elif "SHIFT" in mod:
-            parts.append("Shift")
-        elif "META" in mod or "SUPER" in mod:
-            parts.append("Super")
+        for token in str(self.modifier or "").split("+"):
+            mod = token.upper()
+            if "ALT" in mod:
+                label = "Alt"
+            elif "SHIFT" in mod:
+                label = "Shift"
+            elif "CTRL" in mod:
+                label = "Ctrl"
+            elif "META" in mod or "SUPER" in mod:
+                label = "Super"
+            else:
+                label = ""
+            if label and label not in parts:
+                parts.append(label)
 
         k = self.key.upper().replace("KEY_", "")
         if k:
@@ -250,10 +266,10 @@ class ShortcutRecorderWidget(QWidget):
             logger.info("Shortcut recording canceled.")
 
     def reset_to_default(self):
-        """Reset to default Alt + R."""
+        """Reset to the configured default shortcut (Alt + R by default)."""
         self.cancel_recording()
-        self.modifier = "KEY_LEFTALT"
-        self.key = "KEY_R"
+        self.modifier = self._reset_modifier
+        self.key = self._reset_key
         self._update_badges()
         if self.shortcut_changed:
             self.shortcut_changed.emit(self.modifier, self.key)
@@ -280,7 +296,18 @@ class ShortcutRecorderWidget(QWidget):
         modifiers = event.modifiers()
         mod_str = ""
 
-        if modifiers & Qt.KeyboardModifier.AltModifier:
+        if self.allow_multiple_modifiers:
+            mod_parts = []
+            if modifiers & Qt.KeyboardModifier.AltModifier:
+                mod_parts.append("KEY_LEFTALT")
+            if modifiers & Qt.KeyboardModifier.ShiftModifier:
+                mod_parts.append("KEY_LEFTSHIFT")
+            if modifiers & Qt.KeyboardModifier.ControlModifier:
+                mod_parts.append("KEY_LEFTCTRL")
+            if modifiers & Qt.KeyboardModifier.MetaModifier:
+                mod_parts.append("KEY_LEFTMETA")
+            mod_str = "+".join(mod_parts)
+        elif modifiers & Qt.KeyboardModifier.AltModifier:
             mod_str = "KEY_LEFTALT"
         elif modifiers & Qt.KeyboardModifier.ControlModifier:
             mod_str = "KEY_LEFTCTRL"

@@ -29,11 +29,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Large uploads for Groq**: WAV is encoded to FLAC when `ffmpeg` is available (WAV fallback when not), then split at silences with a small overlap when still above Groq's 25 MB direct-upload limit (verified in Groq docs). Chunks are transcribed in stable order and joined; `TranscriptionError(kind="too_large")` is raised only when no chunking is possible.
 - **Roman Urdu / Hinglish Output**: New `core/romanize.py` rule converter and `core/convert.py` wrapper. It turns Devanagari and Urdu script into Latin-script Roman Urdu or Hinglish, keeps English loanwords in English, and uses a Groq Llama model when an API key is set. It falls back to the rules if the Groq call fails, so a dictation never fails.
 - **Golden Tests**: `tests/golden/roman_urdu.json` and `tests/golden/hinglish.json` cover 48 realistic sentences for the rules path.
+- **Offline Engine Settings UI**: New Engine, Models, Output and Recording sections in Preferences and the Hub settings page.
+  - Engine selection between Groq (cloud) and Offline (local models), with a plain hardware recommendation reason line and fallback/VAD toggles.
+  - Model manager with one row per model, size, one Recommended badge, quiet status, one action button (Download, Cancel, Select, Delete), a slim in-row progress bar with percentage, and the models folder path.
+  - Output style selector (Native script, Roman Urdu, Hinglish) with the active conversion method line and a custom vocabulary field.
+  - Recording section with the retranscribe hotkey recorder, retention hours, light cleanup toggle and a Test Speed action with its result line.
+- **Onboarding Engine Choice**: After the welcome step, two equal cards choose between Groq (needs API key) and Offline (download a model). The offline step shows the recommended model and size and lets the user pick another. The Groq path is unchanged.
+- **HUD Saved and Fallback Hints**: Added the saved-recording retry hint, no-recording hint and offline fallback hint using the existing capsule size, typography and animation. Window flags, caption matching, positioning and focus behavior are unchanged.
+- **Theme Tokens**: Added spacing, radius, type scale and interactive state tokens plus styles for tabs, group boxes, model rows, recommended badges, status labels and progress bars.
 
 ### Changed
 - **App Transcription Path**: `app.py` now obtains its backend through `create_transcriber(config)` and caches it until settings change; `GroqWorker` accepts the shared transcriber while keeping its existing signals and recovery buffer. Custom vocabulary is passed as the Groq transcription `prompt` when the Groq backend is active.
 - HUD error text for a saved recording now reads `Saved. Alt+Shift+R to retry` (helper `core.recording_store.saved_retry_message()`), while the Retry and Solutions buttons stay available.
 - **Documentation**: README notes that Hindi/Urdu mode for Pakistani Urdu speech is untested on real audio and needs a `small` or larger model.
+- **Preferences Dialog Styling**: The Preferences dialog now uses the shared FreeFlow stylesheet, escaped tab mnemonics and a resizable layout with scrollable new tabs.
 
 ---
 

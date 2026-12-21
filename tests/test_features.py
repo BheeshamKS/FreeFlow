@@ -2287,5 +2287,432 @@ class TestConversionMethodSelection(unittest.TestCase):
         self.assertIsNone(transcription_language(None))
 
 
+class _StubDownloadBackend:
+    """In-memory download backend for offscreen model manager tests."""
+
+    def __init__(self):
+        self.available = True
+        self.states = {}
+        self.progress = {}
+        self.errors = {}
+        self.calls = []
+
+    def get_state(self, model_id):
+        return self.states.get(model_id, "not_downloaded")
+
+    def get_progress(self, model_id):
+        return self.progress.get(model_id, 0)
+
+    def get_error(self, model_id):
+        return self.errors.get(model_id, "")
+
+    def download(self, model_id):
+        self.calls.append(("download", model_id))
+        self.states[model_id] = "downloading"
+        self.progress[model_id] = 10
+
+    def cancel(self, model_id):
+        self.calls.append(("cancel", model_id))
+        self.states[model_id] = "cancelled"
+
+    def delete(self, model_id):
+        self.calls.append(("delete", model_id))
+        self.states[model_id] = "not_downloaded"
+
+
+_TEST_CATALOG = [
+    {"id": "small", "name": "Small", "size": "~250 MB", "notes": "Best accuracy per CPU cost"},
+    {"id": "base", "name": "Base", "size": "~80 MB", "notes": "Minimum usable for English"},
+    {"id": "large-v3-turbo", "name": "Large v3 Turbo", "size": "~800 MB to 1.6 GB",
+     "notes": "Near-large accuracy, much faster"},
+]
+_TEST_RECOMMENDATION = {
+    "id": "small",
+    "reason": "Recommended for your 8-core CPU, 16 GB RAM",
+}
+
+
+class TestEngineUISections(unittest.TestCase):
+    """Offscreen construction and render checks for new settings, onboarding and HUD UI."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PyQt6.QtWidgets import QApplication
+        import sys
+        if QApplication.instance() is None:
+            cls._qapp = QApplication(sys.argv)
+
+    def _render(self, widget):
+        from PyQt6.QtWidgets import QApplication
+        widget.show()
+        QApplication.processEvents()
+        pixmap = widget.grab()
+        self.assertFalse(pixmap.isNull())
+        widget.hide()
+        QApplication.processEvents()
+        return pixmap
+
+    def test_engine_ui_helpers(self):
+        from ui.engine_ui import (
+            format_size, parse_hotkey_combo, format_hotkey_combo, normalize_state,
+            output_method_line, format_speed_result,
+        )
+        self.assertEqual(format_size(250), "~250 MB")
+        self.assertEqual(format_size(1024), "~1 GB")
+        self.assertEqual(normalize_state("in_progress"), "downloading")
+        self.assertEqual(normalize_state("downloaded"), "ready")
+        self.assertEqual(normalize_state("failed"), "error")
+        self.assertEqual(normalize_state("canceled"), "cancelled")
+
+        mod, key, uses_evdev = parse_hotkey_combo("alt+shift+r")
+        self.assertFalse(uses_evdev)
+        self.assertIn("alt", mod)
+        self.assertIn("shift", mod)
+        self.assertEqual(key, "r")
+        self.assertEqual(format_hotkey_combo("KEY_LEFTALT+KEY_LEFTSHIFT", "KEY_R", False), "alt+shift+r")
+        self.assertEqual(
+            format_hotkey_combo("KEY_LEFTALT+KEY_LEFTSHIFT", "KEY_R", True),
+            "KEY_LEFTALT+KEY_LEFTSHIFT+KEY_R",
+        )
+        evdev_mod, evdev_key, uses_evdev = parse_hotkey_combo("KEY_LEFTALT+KEY_LEFTSHIFT+KEY_R")
+        self.assertTrue(uses_evdev)
+        self.assertEqual(evdev_key, "KEY_R")
+
+        self.assertEqual(format_speed_result({"seconds": 2.1, "clip_seconds": 5.0}), "2.1 s for a 5 s clip")
+        slow = format_speed_result({"seconds": 7.0, "clip_seconds": 5.0})
+        self.assertIn("Too slow", slow)
+
+        class _Cfg:
+            output_style = "native"
+            groq_api_key = ""
+        self.assertIn("Native", output_method_line(_Cfg()))
+
+    def test_model_row_renders_every_state(self):
+        from ui.settings import ModelRow
+        model = _TEST_CATALOG[0]
+
+        row = ModelRow(model)
+        self.assertEqual(row.lbl_status.text(), "Not downloaded")
+        self.assertEqual(row.btn_action.text(), "Download")
+        self.assertTrue(row.progress_row.isHidden())
+        self._render(row)
+
+        row.set_state("downloading", progress=42)
+        self.assertEqual(row.lbl_status.text(), "Downloading")
+        self.assertEqual(row.btn_action.text(), "Cancel")
+        self.assertFalse(row.progress_row.isHidden())
+        self.assertEqual(row.lbl_percent.text(), "42%")
+        self._render(row)
+
+        row.set_selected(False)
+        row.set_state("ready")
+        self.assertEqual(row.lbl_status.text(), "Ready")
+        self.assertEqual(row.btn_action.text(), "Select")
+        self._render(row)
+
+        row.set_selected(True)
+        self.assertEqual(row.lbl_status.text(), "Selected")
+        self.assertEqual(row.btn_action.text(), "Delete")
+        self._render(row)
+
+        row.set_state("error", error="No network connection")
+        self.assertEqual(row.lbl_status.text(), "Download failed")
+        self.assertFalse(row.lbl_error.isHidden())
+        self.assertIn("No network", row.lbl_error.fullText())
+        self._render(row)
+
+        row.set_state("cancelled")
+        self.assertEqual(row.lbl_status.text(), "Cancelled")
+        self.assertEqual(row.btn_action.text(), "Download")
+        self._render(row)
+
+        row.set_recommended(True)
+        self.assertFalse(row.lbl_badge.isHidden())
+        self._render(row)
+
+    def test_model_manager_renders_states_and_actions(self):
+        from core.config import AppConfig
+        from ui.settings import ModelManagerWidget
+
+        cfg = AppConfig()
+        backend = _StubDownloadBackend()
+        backend.states = {"small": "downloading", "base": "error", "large-v3-turbo": "ready"}
+        backend.progress = {"small": 42}
+        backend.errors = {"base": "Disk full"}
+
+        manager = ModelManagerWidget(
+            cfg, catalog=_TEST_CATALOG, backend=backend, recommended_id="small"
+        )
+        self.assertEqual(manager.rows["small"].lbl_status.text(), "Downloading")
+        self.assertEqual(manager.rows["small"].lbl_percent.text(), "42%")
+        self.assertEqual(manager.rows["base"].lbl_status.text(), "Download failed")
+        self.assertEqual(manager.rows["large-v3-turbo"].lbl_status.text(), "Ready")
+        self.assertEqual(manager.rows["large-v3-turbo"].btn_action.text(), "Select")
+        self.assertTrue(manager.rows["small"].recommended)
+        self.assertIn("Models folder:", manager.lbl_folder.fullText())
+        self._render(manager)
+
+        # Cancel the downloading model
+        manager.rows["small"].btn_action.click()
+        self.assertIn(("cancel", "small"), backend.calls)
+        self.assertEqual(manager.rows["small"].state, "cancelled")
+
+        # Select a ready model
+        manager.rows["large-v3-turbo"].btn_action.click()
+        self.assertEqual(cfg.local_model, "large-v3-turbo")
+        self.assertEqual(manager.rows["large-v3-turbo"].lbl_status.text(), "Selected")
+        self.assertEqual(manager.rows["large-v3-turbo"].btn_action.text(), "Delete")
+
+        # Download a model that is not downloaded
+        backend.states["base"] = "not_downloaded"
+        backend.errors = {}
+        manager.refresh()
+        manager.rows["base"].btn_action.click()
+        self.assertIn(("download", "base"), backend.calls)
+        self.assertEqual(manager.rows["base"].state, "downloading")
+
+        # Delete the selected model
+        backend.states["large-v3-turbo"] = "ready"
+        manager.refresh()
+        manager.rows["large-v3-turbo"].btn_action.click()
+        self.assertIn(("delete", "large-v3-turbo"), backend.calls)
+        self.assertEqual(manager.rows["large-v3-turbo"].state, "not_downloaded")
+        self.assertEqual(cfg.local_model, "")
+        manager._timer.stop()
+
+        # Refresh automatically picks up progress updates
+        backend.states["base"] = "downloading"
+        backend.progress["base"] = 77
+        manager.refresh()
+        self.assertEqual(manager.rows["base"].lbl_percent.text(), "77%")
+        backend.states["base"] = "ready"
+        backend.progress["base"] = 100
+        manager.refresh()
+        self.assertEqual(manager.rows["base"].lbl_status.text(), "Ready")
+        manager._timer.stop()
+
+    def test_settings_sections_render_and_apply(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QApplication
+        from core.config import AppConfig
+        from ui.settings import EngineSection, ModelsSection, OutputSection, RecordingSection
+
+        cfg = AppConfig(groq_api_key="")
+        engine = EngineSection(
+            cfg, recommendation=_TEST_RECOMMENDATION, catalog=_TEST_CATALOG
+        )
+        self.assertIn("8-core CPU", engine.lbl_reason.text())
+        self._render(engine)
+        engine.radio_local.setChecked(True)
+        engine.chk_fallback.setChecked(False)
+        engine.chk_vad.setChecked(False)
+        engine.apply_to_config(cfg)
+        self.assertEqual(cfg.engine, "local")
+        self.assertFalse(cfg.fallback_enabled)
+        self.assertFalse(cfg.vad_filter)
+
+        backend = _StubDownloadBackend()
+        models = ModelsSection(cfg, catalog=_TEST_CATALOG, backend=backend, recommended_id="small")
+        self._render(models)
+        models.apply_to_config(cfg)
+        self.assertEqual(cfg.local_model, "small")
+
+        output = OutputSection(cfg)
+        self._render(output)
+        idx = output.combo_style.findData("roman_urdu")
+        output.combo_style.setCurrentIndex(idx)
+        self.assertEqual(output.lbl_method.text(), "Using offline rules")
+        output.set_has_api_key(True)
+        self.assertEqual(output.lbl_method.text(), "Using Groq for conversion")
+        output.input_vocabulary.setText("React, Supabase")
+        output.apply_to_config(cfg)
+        self.assertEqual(cfg.output_style, "roman_urdu")
+        self.assertEqual(cfg.custom_vocabulary, "React, Supabase")
+
+        recording = RecordingSection(cfg)
+        self._render(recording)
+        recording.chk_cleanup.setChecked(True)
+        recording.apply_to_config(cfg)
+        self.assertTrue(cfg.cleanup_enabled)
+        self.assertEqual(cfg.recording_retention_hours, 24)
+        self.assertIn("r", cfg.retranscribe_hotkey.lower())
+
+        # Speed test result line via a stubbed core.models speed test
+        cfg.local_model = "small"
+        with patch("ui.settings.run_speed_test", return_value={"seconds": 2.1, "clip_seconds": 5.0}):
+            recording.btn_test_speed.click()
+            if recording._speed_worker is not None:
+                recording._speed_worker.wait(2000)
+            QApplication.processEvents()
+        self.assertEqual(recording.lbl_speed_result.text(), "2.1 s for a 5 s clip")
+        self.assertEqual(recording.btn_test_speed.text(), "Test Speed")
+
+        with patch("ui.settings.run_speed_test", return_value={"seconds": 9.0, "clip_seconds": 5.0}):
+            recording.btn_test_speed.click()
+            if recording._speed_worker is not None:
+                recording._speed_worker.wait(2000)
+            QApplication.processEvents()
+        self.assertIn("Too slow", recording.lbl_speed_result.text())
+
+    def test_settings_dialog_constructs_and_applies_new_fields(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QApplication
+        from core.config import AppConfig
+        from ui.settings import SettingsDialog
+
+        cfg = AppConfig(groq_api_key="gsk_test_key")
+        backend = _StubDownloadBackend()
+        dlg = SettingsDialog(
+            cfg,
+            model_backend=backend,
+            catalog=_TEST_CATALOG,
+            hardware={"cores": 8, "ram_gb": 16.0, "cuda": False, "vram_gb": 0.0, "gpu_failed": False},
+            recommendation=_TEST_RECOMMENDATION,
+        )
+        tab_names = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())]
+        for expected in ("Offline && Models", "Output && Recording"):
+            self.assertIn(expected, tab_names)
+        for i in range(dlg.tabs.count()):
+            dlg.tabs.setCurrentIndex(i)
+            self._render(dlg)
+
+        dlg.output_section.combo_style.setCurrentIndex(
+            dlg.output_section.combo_style.findData("hinglish")
+        )
+        dlg.output_section.input_vocabulary.setText("Supabase, Blender")
+        dlg.engine_section.radio_local.setChecked(True)
+        dlg.recording_section.spin_retention.setValue(12)
+        dlg.recording_section.chk_cleanup.setChecked(True)
+
+        with patch("ui.settings.set_autostart", lambda *a, **k: None), \
+             patch.object(AppConfig, "save", lambda self: None):
+            dlg._save_settings()
+
+        self.assertEqual(cfg.output_style, "hinglish")
+        self.assertEqual(cfg.custom_vocabulary, "Supabase, Blender")
+        self.assertEqual(cfg.engine, "local")
+        self.assertEqual(cfg.recording_retention_hours, 12)
+        self.assertTrue(cfg.cleanup_enabled)
+        self.assertIsInstance(cfg.retranscribe_hotkey, str)
+        self.assertIn("r", cfg.retranscribe_hotkey.lower())
+
+    def test_onboarding_engine_choice_and_offline_model_step(self):
+        from PyQt6.QtWidgets import QApplication
+        from core.config import AppConfig
+        from ui.onboarding import OnboardingWizard
+
+        cfg = AppConfig(groq_api_key="")
+        wiz = OnboardingWizard(cfg, catalog=_TEST_CATALOG, recommendation=_TEST_RECOMMENDATION)
+        self.assertEqual(wiz.current_step, 0)
+        self._render(wiz)
+
+        # Step 0 -> Step 1 engine choice
+        wiz._on_next()
+        self.assertEqual(wiz.current_step, 1)
+        self.assertTrue(wiz.radio_engine_groq.isChecked())
+        self._render(wiz)
+
+        # Offline choice goes to the offline model step
+        wiz.radio_engine_offline.setChecked(True)
+        self.assertEqual(wiz._engine, "local")
+        wiz._on_next()
+        self.assertEqual(wiz.current_step, 3)
+        self.assertEqual(wiz.lbl_offline_model.text(), "Small")
+        self.assertEqual(wiz.lbl_offline_size.text(), "~250 MB")
+        self.assertFalse(wiz.lbl_offline_badge.isHidden())
+        self._render(wiz)
+
+        # Pick another model
+        base_idx = wiz.combo_offline_model.findData("base")
+        wiz.combo_offline_model.setCurrentIndex(base_idx)
+        self.assertEqual(wiz.lbl_offline_model.text(), "Base")
+        self.assertTrue(wiz.lbl_offline_badge.isHidden())
+        self._render(wiz)
+
+        wiz._on_next()
+        self.assertEqual(wiz.current_step, 4)
+        self.assertEqual(cfg.engine, "local")
+        self.assertEqual(cfg.local_model, "base")
+        wiz._on_next()
+        self.assertEqual(wiz.current_step, 5)
+        self.assertIn("Offline", wiz.lbl_summary_engine.text())
+        self._render(wiz)
+        wiz.close()
+        QApplication.processEvents()
+
+        # Groq path is unchanged: choice -> Groq API key step
+        cfg_groq = AppConfig(groq_api_key="gsk_test_key")
+        wiz_groq = OnboardingWizard(cfg_groq, catalog=_TEST_CATALOG, recommendation=_TEST_RECOMMENDATION)
+        wiz_groq._on_next()
+        self.assertEqual(wiz_groq.current_step, 1)
+        self.assertTrue(wiz_groq.radio_engine_groq.isChecked())
+        wiz_groq._on_next()
+        self.assertEqual(wiz_groq.current_step, 2)
+        self.assertIsNotNone(wiz_groq.input_api_key)
+        self.assertEqual(cfg_groq.engine, "groq")
+        self._render(wiz_groq)
+        wiz_groq.close()
+        QApplication.processEvents()
+
+    def test_hud_saved_hint_and_fallback_states_render(self):
+        from PyQt6.QtCore import Qt, QPointF
+        from PyQt6.QtGui import QMouseEvent
+        from ui.hud import RecordingHUD
+
+        hud = RecordingHUD()
+        hud.set_saved(error_details="Network unreachable")
+        self.assertEqual(hud.state, "saved")
+        self.assertTrue(hud.recovery_available)
+        self.assertTrue(hud.status_message)
+        self.assertEqual((hud.width(), hud.height()), (420, 58))
+        self.assertEqual(hud.windowTitle(), "FreeFlow HUD")
+        self._render(hud)
+
+        retries = []
+        hud.retry_requested.connect(lambda: retries.append(True))
+        c = hud._retry_rect.center()
+        hud.mousePressEvent(QMouseEvent(
+            QMouseEvent.Type.MouseButtonPress, c, c,
+            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier
+        ))
+        self.assertEqual(retries, [True])
+
+        hud.set_hint()
+        self.assertEqual(hud.state, "hint")
+        self.assertTrue(hud.status_message)
+        self._render(hud)
+
+        hud.set_fallback_hint()
+        self.assertEqual(hud.state, "fallback")
+        self.assertTrue(hud.status_message)
+        self._render(hud)
+        hud.hide_hud()
+
+    def test_main_window_settings_includes_new_sections(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QApplication
+        from core.config import AppConfig
+        from core.history import HistoryManager
+        from ui.main_window import MainWindow
+
+        cfg = AppConfig()
+        hist = HistoryManager()
+        with patch("ui.settings.get_recommendation", return_value=_TEST_RECOMMENDATION), \
+             patch("ui.settings.load_catalog", return_value=_TEST_CATALOG), \
+             patch("ui.settings.CoreDownloadBackend") as backend_cls:
+            backend_cls.return_value = _StubDownloadBackend()
+            win = MainWindow(cfg, hist)
+        self.assertTrue(hasattr(win, "engine_section"))
+        self.assertTrue(hasattr(win, "models_section"))
+        self.assertTrue(hasattr(win, "output_section"))
+        self.assertTrue(hasattr(win, "recording_section"))
+        win._switch_tab(2)
+        pixmap = self._render(win)
+        self.assertFalse(pixmap.isNull())
+        win.close()
+        QApplication.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main()

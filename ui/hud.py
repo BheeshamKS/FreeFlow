@@ -31,6 +31,33 @@ def is_kde_wayland_session() -> bool:
 
 HUD_CAPTION_PREFIX = "FreeFlow HUD"
 
+# Short HUD messages for saved recordings and offline fallback.
+DEFAULT_SAVED_MESSAGE = "Saved. Alt+Shift+R to retry"
+DEFAULT_NO_RECORDING_MESSAGE = "No saved recording to retry"
+DEFAULT_FALLBACK_MESSAGE = "Using offline model"
+
+
+def _recording_store_text(helper_name: str, fallback: str) -> str:
+    """Read a short HUD message from core.recording_store when available."""
+    try:
+        from core import recording_store  # type: ignore
+        helper = getattr(recording_store, helper_name, None)
+        if callable(helper):
+            value = helper()
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    except Exception:
+        pass
+    return fallback
+
+
+def saved_retry_message() -> str:
+    return _recording_store_text("saved_retry_message", DEFAULT_SAVED_MESSAGE)
+
+
+def no_recording_message() -> str:
+    return _recording_store_text("no_recording_message", DEFAULT_NO_RECORDING_MESSAGE)
+
 
 def is_hud_caption(caption: str) -> bool:
     """Return True if a window caption belongs to the floating HUD capsule.
@@ -290,14 +317,28 @@ class RecordingHUD(QWidget):
 
     def set_error(
         self,
-        message: str = "Transcription Failed",
+        message: Optional[str] = None,
         error_details: str = "",
         recovery_available: bool = False
     ):
         """Helper to transition HUD directly to error state with diagnostic info and retry affordance."""
         self._last_error_details = error_details
         self.recovery_available = recovery_available
-        self.set_state("error", message=message)
+        self.set_state("error", message=message or saved_retry_message())
+
+    def set_saved(self, message: Optional[str] = None, error_details: str = ""):
+        """Show the saved-recording retry hint with Retry and Solutions actions."""
+        self._last_error_details = error_details
+        self.recovery_available = True
+        self.set_state("saved", message=message or saved_retry_message())
+
+    def set_fallback_hint(self, message: Optional[str] = None):
+        """Show a short hint that transcription is running on the offline model."""
+        self.set_state("fallback", message=message or DEFAULT_FALLBACK_MESSAGE)
+
+    def set_hint(self, message: Optional[str] = None):
+        """Show a short informational hint (for example, no saved recording)."""
+        self.set_state("hint", message=message or no_recording_message())
 
     def set_state(self, new_state: str, message: Optional[str] = None):
         """Transition HUD state and force immediate top-level presentation."""
@@ -344,7 +385,7 @@ class RecordingHUD(QWidget):
         elif new_state == "error":
             # Change cursor to hand to show clickability for solutions
             self.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.status_message = message or "Transcription Failed"
+            self.status_message = message or saved_retry_message()
             self.anim_timer.stop()
             if not self.isVisible():
                 self.snap_to_screen()
@@ -352,6 +393,39 @@ class RecordingHUD(QWidget):
             self.update()
             # Give user 8 seconds to click for solutions before auto-dismissing
             self.hide_timer.start(8000)
+
+        elif new_state == "saved":
+            # Saved recording retry hint: same capsule and actions as error
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.status_message = message or saved_retry_message()
+            self.recovery_available = True
+            self.anim_timer.stop()
+            if not self.isVisible():
+                self.snap_to_screen()
+            self._present()
+            self.update()
+            self.hide_timer.start(8000)
+
+        elif new_state == "fallback":
+            # Offline model hint: same animated capsule as transcribing
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.status_message = message or DEFAULT_FALLBACK_MESSAGE
+            if not self.isVisible():
+                self.snap_to_screen()
+            self._present()
+            if not self.anim_timer.isActive():
+                self.anim_timer.start(33)
+
+        elif new_state == "hint":
+            # Short informational hint, same capsule as done
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.status_message = message or no_recording_message()
+            self.anim_timer.stop()
+            if not self.isVisible():
+                self.snap_to_screen()
+            self._present()
+            self.update()
+            self.hide_timer.start(3000)
 
         elif new_state == "hidden":
             self.setCursor(Qt.CursorShape.ArrowCursor)
@@ -373,7 +447,7 @@ class RecordingHUD(QWidget):
                 target = base + voice_boost + random.uniform(0.0, 3.0)
                 self.bar_heights[i] += (target - self.bar_heights[i]) * 0.45
 
-        elif self.state in ("transcribing", "formatting"):
+        elif self.state in ("transcribing", "formatting", "fallback"):
             for i in range(self.num_bars):
                 target = 6.0 + abs(math.sin(self._phase + (i * 0.65))) * 18.0
                 self.bar_heights[i] += (target - self.bar_heights[i]) * 0.35
@@ -389,7 +463,7 @@ class RecordingHUD(QWidget):
     # Interactive Dragging Support
     # --------------------------------------------------------------------------
     def mousePressEvent(self, event: QMouseEvent):
-        if self.state == "error":
+        if self.state in ("error", "saved"):
             pos = event.position()
             if self.recovery_available:
                 if self._retry_rect.contains(pos):
@@ -435,7 +509,7 @@ class RecordingHUD(QWidget):
         bg_gradient.setColorAt(1.0, QColor(0, 0, 0, 252))    # DarkBackground (#000000)
 
         # Quiet hairline border (#26262E), accented with subtle red on error
-        if self.state == "error":
+        if self.state in ("error", "saved"):
             border_color = QColor(255, 82, 82, 130)   # Subtle AccentRed (#FF5252)
         else:
             border_color = QColor(38, 38, 46, 230)    # DarkCardBorder (#26262E)
@@ -469,7 +543,7 @@ class RecordingHUD(QWidget):
             painter.setBrush(QBrush(core))
             painter.drawEllipse(orb_center, orb_radius, orb_radius)
 
-        elif self.state in ("transcribing", "formatting"):
+        elif self.state in ("transcribing", "formatting", "fallback"):
             aura = QRadialGradient(orb_center, 18.0)
             aura.setColorAt(0.0, QColor(213, 0, 249, 130))
             aura.setColorAt(1.0, QColor(0, 0, 0, 0))
@@ -480,7 +554,7 @@ class RecordingHUD(QWidget):
             painter.setBrush(QBrush(QColor(213, 0, 249)))
             painter.drawEllipse(orb_center, 6.5, 6.5)
 
-        elif self.state == "done":
+        elif self.state in ("done", "hint"):
             painter.setBrush(QBrush(QColor(90, 180, 255)))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(orb_center, 6.0, 6.0)
@@ -495,7 +569,7 @@ class RecordingHUD(QWidget):
         font_main = QFont("Inter, Ubuntu, Cantarell, Sans-Serif", 10, QFont.Weight.DemiBold)
         painter.setFont(font_main)
 
-        if self.state == "error":
+        if self.state in ("error", "saved"):
             # Confine error text so it doesn't collide with action pills, and use clean elision
             buttons_left = self._retry_rect.left() if self.recovery_available else self._solutions_only_rect.left()
             avail_w = max(40, int(buttons_left - 10 - 48))
@@ -504,6 +578,16 @@ class RecordingHUD(QWidget):
             text_rect = QRectF(48, 12, float(avail_w), 34)
             painter.drawText(
                 text_rect,
+                int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                elided
+            )
+        elif self.state in ("hint", "fallback"):
+            metrics = painter.fontMetrics()
+            right_reserve = 108 if self.state == "fallback" else 24
+            avail_w = max(40, self.width() - 48 - right_reserve)
+            elided = metrics.elidedText(self.status_message, Qt.TextElideMode.ElideRight, avail_w)
+            painter.drawText(
+                QRectF(48, 12, float(avail_w), 34),
                 int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
                 elided
             )
@@ -519,7 +603,7 @@ class RecordingHUD(QWidget):
             painter.drawText(136, 34, f"{mins}:{secs:02d}")
 
         # 4. Harmonic Audio Waveform Bars (Right Side)
-        if self.state in ("recording", "transcribing", "formatting"):
+        if self.state in ("recording", "transcribing", "formatting", "fallback"):
             bar_width = 3.2
             bar_spacing = 4.0
             total_bars_width = (self.num_bars * bar_width) + ((self.num_bars - 1) * bar_spacing)
@@ -543,14 +627,14 @@ class RecordingHUD(QWidget):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.drawRoundedRect(QRectF(x, y, bar_width, clamped_h), 1.6, 1.6)
 
-        elif self.state == "done":
+        elif self.state in ("done", "hint"):
             painter.setPen(QPen(QColor(90, 180, 255), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             cx = self.width() - 28
             cy = self.height() // 2
             painter.drawLine(cx - 6, cy, cx - 2, cy + 4)
             painter.drawLine(cx - 2, cy + 4, cx + 6, cy - 4)
 
-        elif self.state == "error":
+        elif self.state in ("error", "saved"):
             font_btn = QFont("Inter, Ubuntu, Cantarell, Sans-Serif", 9, QFont.Weight.Medium)
             painter.setFont(font_btn)
 
