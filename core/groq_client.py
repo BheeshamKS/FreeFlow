@@ -23,6 +23,7 @@ except ImportError:
     def pyqtSignal(*args):
         return None
 
+from core.cleanup import clean_text
 from core.config import AppConfig
 
 logger = logging.getLogger("FreeFlow.Groq")
@@ -61,7 +62,13 @@ class GroqService:
         except Exception as e:
             return False, f"Connection failed: {str(e)}"
 
-    def transcribe(self, audio_file_path: str, model: str = "whisper-large-v3") -> str:
+    def transcribe(
+        self,
+        audio_file_path: str,
+        model: str = "whisper-large-v3",
+        language: Optional[str] = None,
+        prompt: Optional[str] = None,
+    ) -> str:
         """Transcribe an audio file using Groq Whisper."""
         if not self._client:
             raise ValueError("Groq client not initialized. Please configure your GROQ_API_KEY.")
@@ -79,11 +86,16 @@ class GroqService:
             file_bytes = f.read()
 
         filename = os.path.basename(audio_file_path)
-        response = self._client.audio.transcriptions.create(
-            file=(filename, file_bytes),
-            model=model,
-            response_format="text"
-        )
+        kwargs = {
+            "file": (filename, file_bytes),
+            "model": model,
+            "response_format": "text",
+        }
+        if language:
+            kwargs["language"] = language
+        if prompt:
+            kwargs["prompt"] = prompt
+        response = self._client.audio.transcriptions.create(**kwargs)
 
         raw_text = str(response).strip()
         logger.info(f"Raw transcription received ({len(raw_text)} chars): '{raw_text}'")
@@ -149,21 +161,36 @@ class GroqWorker(QThread):
     completed = pyqtSignal(str) if QThread is not None else None       # Final text payload
     error = pyqtSignal(str) if QThread is not None else None
 
-    def __init__(self, config: AppConfig, audio_path: str):
+    def __init__(self, config: AppConfig, audio_path: str, transcriber=None):
         super().__init__()
         self.config = config
         self.audio_path = audio_path
+        self.transcriber = transcriber
         self.service = GroqService(config.groq_api_key)
+        self.error_kind: Optional[str] = None
 
     def run(self):
+        transcriber = None
+        close_transcriber = False
         try:
             if self.status_changed:
                 self.status_changed.emit("transcribing")
 
-            raw_text = self.service.transcribe(
-                self.audio_path,
-                model=self.config.transcription_model
-            )
+            transcriber = self.transcriber
+            if transcriber is None:
+                # Imported here so the worker can be constructed before a backend exists.
+                from core.transcriber import create_transcriber
+                transcriber = create_transcriber(self.config)
+                close_transcriber = True
+
+            try:
+                raw_text = transcriber.transcribe(self.audio_path)
+            finally:
+                if close_transcriber:
+                    try:
+                        transcriber.close()
+                    except Exception:
+                        pass
 
             final_text = raw_text
             if self.config.format_text and raw_text.strip():
@@ -183,6 +210,8 @@ class GroqWorker(QThread):
                     # Gracefully fall back to raw transcription so user text is NEVER lost!
                     final_text = raw_text
 
+            final_text = clean_text(final_text) if getattr(self.config, "cleanup_enabled", False) else final_text
+
             if self.status_changed:
                 self.status_changed.emit("done")
 
@@ -190,7 +219,8 @@ class GroqWorker(QThread):
                 self.completed.emit(final_text)
 
         except Exception as e:
-            err_msg = str(e)
+            err_msg = str(e) or type(e).__name__
+            self.error_kind = getattr(e, "kind", None)
             logger.error(f"Groq processing failed: {err_msg}")
             if self.status_changed:
                 self.status_changed.emit("error")
