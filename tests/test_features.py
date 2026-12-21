@@ -720,5 +720,324 @@ class TestThemeAndFreeFlowPocketIntegration(unittest.TestCase):
         self.assertNotIn(".apk", content)
 
 
+def _fake_transcriber_module(transcriber):
+    """Build a stand-in for core.transcriber (created on branch ff/t01)."""
+    import sys
+    import types
+
+    class TranscriptionError(Exception):
+        def __init__(self, message="", kind="unknown"):
+            super().__init__(message)
+            self.kind = kind
+
+    mod = types.ModuleType("core.transcriber")
+    mod.TranscriptionError = TranscriptionError
+    mod.Transcriber = object
+    mod.create_transcriber = lambda config: transcriber
+    sys.modules["core.transcriber"] = mod
+    return mod, TranscriptionError
+
+
+def _write_synthetic_wav(path, segments, sample_rate=16000, seed=7):
+    """Write a 16 kHz mono int16 WAV from [(seconds, kind)] where kind is 'tone'/'noise'/'silence'."""
+    import numpy as np
+    from scipy.io import wavfile
+
+    rng = np.random.default_rng(seed)
+    parts = []
+    for seconds, kind in segments:
+        n = int(seconds * sample_rate)
+        if kind == "silence":
+            parts.append(np.zeros(n, dtype=np.int16))
+        elif kind == "noise":
+            parts.append(rng.integers(-8000, 8000, n, dtype=np.int16))
+        else:
+            t = np.arange(n, dtype=np.float32) / sample_rate
+            parts.append((np.sin(2 * np.pi * 220 * t) * 8000).astype(np.int16))
+    data = np.concatenate(parts) if parts else np.zeros(0, dtype=np.int16)
+    wavfile.write(str(path), sample_rate, data)
+    return data
+
+
+class TestRecordingStoreAndRecorderStreaming(unittest.TestCase):
+    """Phase 2: stream to disk, keep on failure, retry cleanup, retention, permissions."""
+
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        from PyQt6.QtWidgets import QApplication
+        if QApplication.instance() is None:
+            cls._qapp = QApplication(sys.argv)
+
+    def setUp(self):
+        import tempfile
+        from core import recording_store
+        self.tmp = tempfile.TemporaryDirectory()
+        self._old_xdg = os.environ.get("XDG_CACHE_HOME")
+        os.environ["XDG_CACHE_HOME"] = self.tmp.name
+        recording_store.reset_session_state()
+
+    def tearDown(self):
+        from core import recording_store
+        recording_store.reset_session_state()
+        if self._old_xdg is None:
+            os.environ.pop("XDG_CACHE_HOME", None)
+        else:
+            os.environ["XDG_CACHE_HOME"] = self._old_xdg
+        self.tmp.cleanup()
+
+    def test_recorder_streams_to_disk_with_permissions(self):
+        import stat
+        import wave
+        import numpy as np
+        from core import recording_store
+        from core.recorder import AudioRecorder
+
+        target = recording_store.last_recording_path()
+        self.assertTrue(str(target).endswith(os.path.join("freeflow", "last_recording.wav")))
+
+        recorder = AudioRecorder()
+        recorder._target_path = str(target)
+        recorder._writer = recorder._open_writer(recorder._target_path)
+        recorder._is_recording = True
+        levels = []
+        recorder.audio_level.connect(lambda lv: levels.append(lv))
+
+        frame = np.full((160, 1), 0.25, dtype=np.float32)
+        recorder._audio_callback(frame, 160, None, None)
+        recorder._audio_callback(frame, 160, None, None)
+
+        # Simulate a crash: no stop() call. The WAV header must already be valid.
+        self.assertTrue(recording_store.has_recording())
+        with wave.open(str(target), "rb") as wav:
+            self.assertEqual(wav.getframerate(), 16000)
+            self.assertEqual(wav.getnchannels(), 1)
+            self.assertEqual(wav.getnframes(), 320)
+        self.assertTrue(levels and levels[0] > 0.0)
+
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(target.parent).st_mode), 0o700)
+        recorder._writer.close()
+        recorder._writer = None
+        recorder._is_recording = False
+
+    def test_failed_transcription_keeps_file_then_retry_cleans_up(self):
+        import sys
+        from unittest.mock import patch
+        from core import recording_store
+        from core.config import AppConfig
+        from core.retranscribe import transcribe_saved_recording
+
+        path = recording_store.last_recording_path()
+        _write_synthetic_wav(path, [(0.4, "tone")])
+        self.assertTrue(recording_store.has_recording())
+
+        class FailsOnce:
+            def __init__(self):
+                self.calls = 0
+
+            def transcribe(self, audio_path, language=None, options=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("network down")
+                return "hello from retry"
+
+        fake = FailsOnce()
+        mod, _ = _fake_transcriber_module(fake)
+        try:
+            with patch.dict(sys.modules, {"core.transcriber": mod}):
+                cfg = AppConfig(groq_api_key="", format_text=False)
+                with self.assertRaises(RuntimeError):
+                    transcribe_saved_recording(str(path), cfg)
+                self.assertTrue(path.is_file(), "saved recording must survive a failed transcription")
+                self.assertTrue(recording_store.has_recording())
+
+                text = transcribe_saved_recording(str(path), cfg)
+                self.assertEqual(text, "hello from retry")
+                self.assertTrue(path.is_file(), "file is unmarked until mark_success runs")
+                self.assertTrue(recording_store.mark_success())
+                self.assertFalse(path.exists())
+                self.assertFalse(recording_store.has_recording())
+        finally:
+            sys.modules.pop("core.transcriber", None)
+
+    def test_retention_deletes_old_keeps_fresh_and_protected(self):
+        import time
+        from core import recording_store
+
+        path = recording_store.last_recording_path()
+        _write_synthetic_wav(path, [(0.4, "tone")])
+
+        # Fresh file is kept
+        self.assertFalse(recording_store.cleanup_old(24))
+        self.assertTrue(path.is_file())
+
+        # Old file is deleted
+        old_time = time.time() - 48 * 3600
+        os.utime(path, (old_time, old_time))
+        self.assertTrue(recording_store.cleanup_old(24))
+        self.assertFalse(path.exists())
+
+        # A file whose transcription succeeded in this session is protected until marked
+        _write_synthetic_wav(path, [(0.4, "tone")])
+        os.utime(path, (old_time, old_time))
+        recording_store.note_transcription_success(path)
+        self.assertFalse(recording_store.cleanup_old(24))
+        self.assertTrue(path.is_file())
+        recording_store.mark_success()
+        self.assertFalse(path.exists())
+
+    def test_messages_and_no_saved_recording(self):
+        from core import recording_store
+        self.assertEqual(recording_store.saved_retry_message(), "Saved. Alt+Shift+R to retry")
+        self.assertEqual(recording_store.saved_retry_message("Ctrl+Shift+R"), "Saved. Ctrl+Shift+R to retry")
+        self.assertEqual(recording_store.no_recording_message(), "No saved recording")
+        self.assertFalse(recording_store.has_recording())
+        self.assertEqual(recording_store.recording_duration(), 0.0)
+
+
+class TestGroqChunker(unittest.TestCase):
+    """Phase 2: FLAC encoding, silence splitting with overlap, ordered transcription, too_large."""
+
+    def test_split_synthetic_buffer_stable_ordered_with_overlap(self):
+        import tempfile
+        from core.chunker import compute_chunk_slices, find_silences, split_audio_buffer
+
+        segments = [(0.4, "tone"), (0.3, "silence")] * 4 + [(0.4, "tone")]
+        sr = 16000
+        with tempfile.TemporaryDirectory() as tmp:
+            data = _write_synthetic_wav(os.path.join(tmp, "split.wav"), segments, sr)
+        self.assertGreater(len(data), 0)
+
+        silences = find_silences(data, sr)
+        self.assertGreaterEqual(len(silences), 3)
+
+        slices_a = compute_chunk_slices(data, sr, max_chunk_seconds=0.8, overlap_seconds=0.2)
+        slices_b = compute_chunk_slices(data, sr, max_chunk_seconds=0.8, overlap_seconds=0.2)
+        self.assertEqual(slices_a, slices_b, "split boundaries must be deterministic")
+        self.assertGreaterEqual(len(slices_a), 3)
+        self.assertEqual(slices_a[0][0], 0)
+        self.assertEqual(slices_a[-1][1], len(data))
+        overlap_samples = int(0.2 * sr)
+        for i in range(len(slices_a) - 1):
+            self.assertLess(slices_a[i][0], slices_a[i + 1][0], "chunk order must be stable")
+            self.assertGreaterEqual(slices_a[i][1] - slices_a[i + 1][0], overlap_samples,
+                                    "adjacent chunks must overlap")
+        chunks = split_audio_buffer(data, sr, max_chunk_seconds=0.8, overlap_seconds=0.2)
+        self.assertEqual(len(chunks), len(slices_a))
+        self.assertTrue(all(len(c) > 0 for c in chunks))
+
+    def test_chunked_transcription_order_and_cleanup(self):
+        from core.chunker import transcribe_audio
+
+        with self._tmpdir() as tmp:
+            path = os.path.join(tmp, "long.wav")
+            _write_synthetic_wav(path, [(1.2, "noise"), (0.3, "silence"), (1.2, "noise"), (0.3, "silence")])
+
+            class FakeTranscriber:
+                def __init__(self):
+                    self.paths = []
+
+                def transcribe(self, audio_path, language=None, options=None):
+                    self.paths.append(audio_path)
+                    return f"part-{len(self.paths) - 1}"
+
+            fake = FakeTranscriber()
+            text = transcribe_audio(path, fake, use_chunks=True, max_bytes=60000)
+            self.assertGreaterEqual(len(fake.paths), 2, "large file should be split into chunks")
+            expected = " ".join(f"part-{i}" for i in range(len(fake.paths)))
+            self.assertEqual(text, expected)
+            for chunk_path in fake.paths:
+                self.assertFalse(os.path.exists(chunk_path), "temporary chunk files must be cleaned up")
+            self.assertTrue(os.path.isfile(path), "original recording must be kept")
+
+    def test_too_large_raises_typed_error(self):
+        import sys
+        from unittest.mock import patch
+        from core.chunker import prepare_upload_files
+
+        mod, TranscriptionError = _fake_transcriber_module(None)
+        with self._tmpdir() as tmp:
+            path = os.path.join(tmp, "toobig.wav")
+            _write_synthetic_wav(path, [(0.5, "noise")])
+            try:
+                with patch.dict(sys.modules, {"core.transcriber": mod}):
+                    with self.assertRaises(TranscriptionError) as ctx:
+                        prepare_upload_files(path, max_bytes=200)
+                    self.assertEqual(ctx.exception.kind, "too_large")
+                    self.assertIn("too large", str(ctx.exception).lower())
+            finally:
+                sys.modules.pop("core.transcriber", None)
+
+    def _tmpdir(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        return self._td
+
+
+class TestRetranscribeHotkey(unittest.TestCase):
+    """Phase 2: configurable retranscribe hotkey, validation and clash refusal."""
+
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        from PyQt6.QtWidgets import QApplication
+        if QApplication.instance() is None:
+            cls._qapp = QApplication(sys.argv)
+
+    def test_retranscribe_hotkey_registered_and_emits(self):
+        from core.hotkey import HotkeyListener, parse_hotkey_combo, format_hotkey_combo
+        from core.config import AppConfig
+
+        cfg = AppConfig()
+        listener = HotkeyListener(cfg)
+        self.assertTrue(listener.retranscribe_enabled)
+        self.assertEqual(listener.retranscribe_combo, "alt+shift+r")
+        self.assertEqual(listener.retranscribe_modifiers, ["alt", "shift"])
+        self.assertEqual(listener.retranscribe_key, "r")
+        self.assertEqual(format_hotkey_combo("alt+shift+r"), "Alt+Shift+R")
+        self.assertEqual(parse_hotkey_combo("alt+shift+r"), (["alt", "shift"], "r"))
+
+        hits = []
+        listener.retranscribe_requested.connect(lambda: hits.append(True))
+        self.assertFalse(listener._maybe_emit_retranscribe("r", True, {"alt"}))
+        self.assertEqual(hits, [])
+        self.assertTrue(listener._maybe_emit_retranscribe("r", True, {"alt", "shift"}))
+        self.assertEqual(hits, [True])
+
+    def test_retranscribe_clash_with_main_refused(self):
+        import types
+        from core.hotkey import HotkeyListener, validate_retranscribe_hotkey
+        from core.config import AppConfig
+
+        cfg = AppConfig()
+        setattr(cfg, "retranscribe_hotkey", "alt+r")
+        ok, reason = validate_retranscribe_hotkey(cfg)
+        self.assertFalse(ok)
+        self.assertIn("main recording hotkey", reason)
+
+        listener = HotkeyListener(cfg)
+        self.assertFalse(listener.retranscribe_enabled)
+        hits = []
+        listener.retranscribe_requested.connect(lambda: hits.append(True))
+        self.assertFalse(listener._maybe_emit_retranscribe("r", True, {"alt", "shift"}))
+        self.assertEqual(hits, [])
+
+        # Common KDE shortcut is refused too
+        kde_cfg = types.SimpleNamespace(
+            hotkey_modifier="KEY_LEFTALT", hotkey_key="KEY_R", retranscribe_hotkey="alt+f2"
+        )
+        ok_kde, reason_kde = validate_retranscribe_hotkey(kde_cfg)
+        self.assertFalse(ok_kde)
+        self.assertIn("desktop shortcut", reason_kde)
+
+        # A custom valid combo is accepted
+        custom_cfg = types.SimpleNamespace(
+            hotkey_modifier="KEY_LEFTALT", hotkey_key="KEY_R", retranscribe_hotkey="ctrl+shift+r"
+        )
+        ok_custom, _ = validate_retranscribe_hotkey(custom_cfg)
+        self.assertTrue(ok_custom)
+
+
 if __name__ == "__main__":
     unittest.main()

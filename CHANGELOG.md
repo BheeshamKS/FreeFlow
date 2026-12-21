@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Long recording safety**: recordings stream directly to `~/.cache/freeflow/last_recording.wav` (folder `0700`, file `0600`) while recording, so a crash keeps every frame recorded so far. The WAV header is refreshed on every write.
+- **Retranscribe hotkey (Alt+Shift+R)**: a second configurable hotkey (`retranscribe_hotkey`, default `alt+shift+r`) re-runs the saved recording through the current engine and injects the text like a normal dictation. It refuses to register when it equals the main hotkey or clashes with a common KDE shortcut. With no saved recording, the HUD shows a short `No saved recording` message.
+- **Saved recording retention**: failed transcriptions keep the audio file. `mark_success()` deletes it after the next successful transcription; `cleanup_old(retention_hours)` deletes leftover files older than `recording_retention_hours` (default 24 h) once at app start and never deletes a file that succeeded in the current session before it is marked.
+- **Large uploads for Groq**: WAV is encoded to FLAC when `ffmpeg` is available (WAV fallback when not), then split at silences with a small overlap when still above Groq's 25 MB direct-upload limit (verified in Groq docs). Chunks are transcribed in stable order and joined; `TranscriptionError(kind="too_large")` is raised only when no chunking is possible.
+
+### Changed
+- HUD error text for a saved recording now reads `Saved. Alt+Shift+R to retry` (helper `core.recording_store.saved_retry_message()`), while the Retry and Solutions buttons stay available.
+
+---
+
 ## [1.2.4] - 2026-12-21
 
 ### Fixed
