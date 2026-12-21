@@ -2,13 +2,14 @@
 FreeFlow Global Hotkey Listener
 Provides background system-wide hotkey monitoring across Wayland and X11.
 Uses evdev for kernel-level input monitoring with pynput fallback.
-Supports both Hold-to-Talk and Toggle recording modes.
+Supports both Hold-to-Talk and Toggle recording modes, plus a second
+configurable retranscribe hotkey (default Alt+Shift+R).
 """
 
 import asyncio
 import logging
 import threading
-from typing import List, Optional, Set
+from typing import List, Optional, Set, Tuple
 
 try:
     import evdev
@@ -34,6 +35,38 @@ from core.config import AppConfig
 from core.platform import is_linux, is_macos, is_windows
 
 logger = logging.getLogger("FreeFlow.Hotkey")
+
+DEFAULT_RETRANSCRIBE_HOTKEY = "alt+shift+r"
+
+_MODIFIER_ALIASES = {
+    "alt": "alt",
+    "option": "alt",
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "shift": "shift",
+    "meta": "meta",
+    "super": "meta",
+    "win": "meta",
+    "cmd": "meta",
+    "command": "meta",
+}
+_MODIFIER_ORDER = ["alt", "ctrl", "shift", "meta"]
+_MODIFIER_DISPLAY = {"alt": "Alt", "ctrl": "Ctrl", "shift": "Shift", "meta": "Super"}
+
+# Common KDE Plasma / desktop shortcuts that must not be taken by the retry hotkey.
+KDE_COMMON_SHORTCUTS = {
+    "alt+tab",
+    "alt+shift+tab",
+    "alt+f1",
+    "alt+f2",
+    "alt+f4",
+    "alt+space",
+    "meta+d",
+    "meta+l",
+    "meta+tab",
+    "ctrl+alt+delete",
+    "ctrl+alt+l",
+}
 
 
 def resolve_modifier_codes(mod_str: str) -> Set[int]:
@@ -62,14 +95,151 @@ def resolve_key_code(key_str: str) -> Optional[int]:
     return getattr(ecodes, code_name, None)
 
 
+def parse_hotkey_combo(combo: str) -> Tuple[Optional[List[str]], Optional[str]]:
+    """Parse a combo like 'alt+shift+r' into (modifier names, key name).
+
+    Returns (None, None) when the combo is empty, has no modifier, or has an
+    unknown modifier token.
+    """
+    tokens = [t.strip().lower() for t in str(combo or "").split("+") if t.strip()]
+    if len(tokens) < 2:
+        return None, None
+    mods: List[str] = []
+    for tok in tokens[:-1]:
+        name = _MODIFIER_ALIASES.get(tok)
+        if name is None:
+            return None, None
+        if name not in mods:
+            mods.append(name)
+    key = tokens[-1]
+    if key.startswith("key_"):
+        key = key[4:]
+    if not key:
+        return None, None
+    mods.sort(key=lambda m: _MODIFIER_ORDER.index(m) if m in _MODIFIER_ORDER else 99)
+    return mods, key
+
+
+def normalize_combo(combo: str) -> str:
+    """Return canonical combo text like 'alt+shift+r', or '' when invalid."""
+    mods, key = parse_hotkey_combo(combo)
+    if mods is None or key is None:
+        return ""
+    return "+".join(mods + [key])
+
+
+def format_hotkey_combo(combo: str) -> str:
+    """Return display text like 'Alt+Shift+R'."""
+    mods, key = parse_hotkey_combo(combo)
+    if mods is None or key is None:
+        return str(combo or "")
+    key_display = key.upper() if len(key) == 1 else key.capitalize()
+    return "+".join([_MODIFIER_DISPLAY.get(m, m.capitalize()) for m in mods] + [key_display])
+
+
+def _modifier_name_from_code(code: str) -> str:
+    up = str(code or "").upper()
+    if "ALT" in up:
+        return "alt"
+    if "CTRL" in up:
+        return "ctrl"
+    if "SHIFT" in up:
+        return "shift"
+    if "META" in up or "SUPER" in up:
+        return "meta"
+    return ""
+
+
+def _key_name_from_code(code: str) -> str:
+    return str(code or "").upper().replace("KEY_", "").lower()
+
+
+def main_hotkey_combo(config: AppConfig) -> str:
+    """Return canonical combo text for the main recording hotkey."""
+    mod = _modifier_name_from_code(getattr(config, "hotkey_modifier", ""))
+    key = _key_name_from_code(getattr(config, "hotkey_key", ""))
+    return "+".join([p for p in (mod, key) if p])
+
+
+def validate_retranscribe_hotkey(config: AppConfig) -> Tuple[bool, str]:
+    """Check the retranscribe hotkey against the main hotkey and common KDE shortcuts.
+
+    Returns (ok, reason). Reason is empty when ok.
+    """
+    combo = getattr(config, "retranscribe_hotkey", DEFAULT_RETRANSCRIBE_HOTKEY) or DEFAULT_RETRANSCRIBE_HOTKEY
+    mods, key = parse_hotkey_combo(combo)
+    if mods is None or key is None:
+        return False, f"'{combo}' needs a modifier and a key"
+    norm = "+".join(mods + [key])
+    if norm == main_hotkey_combo(config):
+        return False, f"'{format_hotkey_combo(combo)}' conflicts with the main recording hotkey"
+    if norm in KDE_COMMON_SHORTCUTS:
+        return False, f"'{format_hotkey_combo(combo)}' clashes with a common desktop shortcut"
+    return True, ""
+
+
+def _pynput_modifier_held(current_keys, mod_name: str) -> bool:
+    """Return True when a modifier is held in a pynput key set."""
+    if pynput_keyboard is None:
+        return False
+    Key = pynput_keyboard.Key
+    if mod_name == "alt":
+        names = ["alt", "alt_l", "alt_r", "alt_gr"]
+    elif mod_name == "ctrl":
+        names = ["ctrl", "ctrl_l", "ctrl_r"]
+    elif mod_name == "shift":
+        names = ["shift", "shift_l", "shift_r"]
+    elif mod_name == "meta":
+        names = ["cmd", "cmd_l", "cmd_r"]
+    else:
+        return False
+    candidates = [getattr(Key, n, None) for n in names]
+    return any(k in current_keys for k in candidates if k is not None)
+
+
+def _pynput_key_name(key) -> str:
+    """Return the canonical key name for a pynput key event."""
+    try:
+        ch = getattr(key, "char", None)
+        if ch and len(ch) == 1:
+            return ch.lower()
+        name = getattr(key, "name", None)
+        if name:
+            return str(name).lower()
+    except Exception:
+        pass
+    return ""
+
+
+def _pynput_key_matches(key, key_name: str) -> bool:
+    """Return True when a pynput key event matches a canonical key name."""
+    if pynput_keyboard is None:
+        return False
+    target = str(key_name or "").upper().replace("KEY_", "").lower()
+    if not target:
+        return False
+    try:
+        if hasattr(key, "char") and key.char and key.char.lower() == target:
+            return True
+        if target == "space" and key == pynput_keyboard.Key.space:
+            return True
+        if hasattr(pynput_keyboard.Key, target):
+            return key == getattr(pynput_keyboard.Key, target)
+    except Exception:
+        pass
+    return False
+
+
 class HotkeyListener(QThread):
     """
     Background worker thread monitoring global input events for trigger combinations.
-    Emits start_recording and stop_recording signals based on toggle or hold logic.
+    Emits start_recording and stop_recording signals based on toggle or hold logic,
+    and retranscribe_requested for the second retranscribe hotkey.
     """
 
     start_recording = pyqtSignal() if QThread is not None else None
     stop_recording = pyqtSignal() if QThread is not None else None
+    retranscribe_requested = pyqtSignal() if QThread is not None else None
     error_occurred = pyqtSignal(str) if QThread is not None else None
 
     def __init__(self, config: AppConfig):
@@ -77,24 +247,66 @@ class HotkeyListener(QThread):
         self.config = config
         self._running = False
         self._is_active_recording = False
-        
+
         # State tracking
         self._modifier_held = False
         self._key_held = False
-        
+        self._pressed_keys: Set[int] = set()
+        self._pressed_modifiers: Set[str] = set()
+        self._retranscribe_key_active = False
+
+        # Retranscribe hotkey state
+        self.retranscribe_enabled = False
+        self.retranscribe_combo = ""
+        self.retranscribe_modifiers: List[str] = []
+        self.retranscribe_key = ""
+        self.retranscribe_status = ""
+        self._retranscribe_key_code: Optional[int] = None
+        self._refresh_retranscribe_hotkey()
+
         # evdev async loop handle
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._pynput_listener: Optional[pynput_keyboard.Listener] = None
 
+    def _refresh_retranscribe_hotkey(self):
+        """Validate and cache the retranscribe hotkey combo."""
+        combo = getattr(self.config, "retranscribe_hotkey", DEFAULT_RETRANSCRIBE_HOTKEY) or DEFAULT_RETRANSCRIBE_HOTKEY
+        ok, reason = validate_retranscribe_hotkey(self.config)
+        self.retranscribe_status = reason
+        if not ok:
+            self.retranscribe_enabled = False
+            self.retranscribe_combo = ""
+            self.retranscribe_modifiers = []
+            self.retranscribe_key = ""
+            self._retranscribe_key_code = None
+            logger.warning(f"Retranscribe hotkey refused: {reason}")
+            return
+        mods, key = parse_hotkey_combo(combo)
+        self.retranscribe_enabled = True
+        self.retranscribe_modifiers = list(mods or [])
+        self.retranscribe_key = key or ""
+        self.retranscribe_combo = "+".join(self.retranscribe_modifiers + [self.retranscribe_key])
+        self._retranscribe_key_code = resolve_key_code(self.retranscribe_key)
+        logger.info(f"Retranscribe hotkey registered: {format_hotkey_combo(combo)}")
+
+    def get_retranscribe_display_hotkey(self) -> str:
+        """Return display text for the active retranscribe hotkey."""
+        if not self.retranscribe_enabled:
+            return ""
+        return format_hotkey_combo(self.retranscribe_combo)
+
     def update_config(self, new_config: AppConfig):
         """Update hotkey configuration."""
         self.config = new_config
+        self._refresh_retranscribe_hotkey()
         logger.info(f"Updated hotkey config: {self.config.get_display_hotkey()} (Mode: {self.config.hotkey_mode})")
 
     def run(self):
         """Thread entrypoint."""
         self._running = True
         logger.info(f"Starting Hotkey listener for '{self.config.get_display_hotkey()}' (mode={self.config.hotkey_mode})")
+        if self.retranscribe_enabled:
+            logger.info(f"Retranscribe hotkey active: {self.get_retranscribe_display_hotkey()}")
 
         # On Linux, try evdev first (Wayland & X11 kernel-level monitoring)
         evdev_success = False
@@ -176,6 +388,33 @@ class HotkeyListener(QThread):
             if self._loop and not self._loop.is_closed():
                 self._loop.close()
 
+    def _update_modifier_state(self, code: int, is_press: bool):
+        """Track held modifiers by canonical name for combo matching."""
+        for name in ("alt", "ctrl", "shift", "meta"):
+            if code in resolve_modifier_codes(name.upper()):
+                if is_press:
+                    self._pressed_modifiers.add(name)
+                else:
+                    self._pressed_modifiers.discard(name)
+                return
+
+    def _retranscribe_mod_ok(self, held_modifiers: Optional[Set[str]] = None) -> bool:
+        held = self._pressed_modifiers if held_modifiers is None else held_modifiers
+        return all(m in held for m in self.retranscribe_modifiers)
+
+    def _maybe_emit_retranscribe(self, key_name: str, is_press: bool, held_modifiers: Optional[Set[str]] = None) -> bool:
+        """Emit retranscribe_requested when the combo matches. Returns True if handled."""
+        if not self.retranscribe_enabled or not is_press:
+            return False
+        if not key_name or key_name.lower() != self.retranscribe_key:
+            return False
+        if not self._retranscribe_mod_ok(held_modifiers):
+            return False
+        logger.info("Hotkey RETRANSCRIBE -> retranscribe_requested")
+        if self.retranscribe_requested:
+            self.retranscribe_requested.emit()
+        return True
+
     async def _handle_device(self, dev: "evdev.InputDevice"):
         """Process input events from an individual keyboard."""
         mod_codes = resolve_modifier_codes(self.config.hotkey_modifier)
@@ -194,10 +433,25 @@ class HotkeyListener(QThread):
                     continue  # Ignore autorepeat
 
                 is_press = (event.value == 1)
+                if is_press:
+                    self._pressed_keys.add(event.code)
+                else:
+                    self._pressed_keys.discard(event.code)
+                self._update_modifier_state(event.code, is_press)
 
                 # Re-evaluate codes in case config changed
                 mod_codes = resolve_modifier_codes(self.config.hotkey_modifier)
                 trigger_code = resolve_key_code(self.config.hotkey_key)
+
+                # Retranscribe combo first so it never triggers the main hotkey
+                if self.retranscribe_enabled and event.code == self._retranscribe_key_code:
+                    if is_press:
+                        if self._maybe_emit_retranscribe(self.retranscribe_key, True, self._pressed_modifiers):
+                            self._retranscribe_key_active = True
+                            continue
+                    elif self._retranscribe_key_active:
+                        self._retranscribe_key_active = False
+                        continue
 
                 if mod_codes and event.code in mod_codes:
                     self._modifier_held = is_press
@@ -267,48 +521,28 @@ class HotkeyListener(QThread):
 
     def _check_pynput_combo(self, current_keys, is_press: bool, key):
         """Evaluate pynput key combinations."""
+        # Retranscribe combo first so it never triggers the main hotkey
+        if is_press and self.retranscribe_enabled:
+            held = {m for m in ("alt", "ctrl", "shift", "meta") if _pynput_modifier_held(current_keys, m)}
+            if self._maybe_emit_retranscribe(_pynput_key_name(key), True, held):
+                return
+
         mod = self.config.hotkey_modifier.upper()
         target_key_char = self.config.hotkey_key.upper().replace("KEY_", "").lower()
 
         # Check modifier
         mod_held = True
         if "ALT" in mod or "OPTION" in mod:
-            mod_held = any(k in current_keys for k in [
-                getattr(pynput_keyboard.Key, "alt", None),
-                getattr(pynput_keyboard.Key, "alt_l", None),
-                getattr(pynput_keyboard.Key, "alt_r", None),
-                getattr(pynput_keyboard.Key, "alt_gr", None)
-            ] if k is not None)
+            mod_held = _pynput_modifier_held(current_keys, "alt")
         elif "CTRL" in mod:
-            mod_held = any(k in current_keys for k in [
-                getattr(pynput_keyboard.Key, "ctrl", None),
-                getattr(pynput_keyboard.Key, "ctrl_l", None),
-                getattr(pynput_keyboard.Key, "ctrl_r", None)
-            ] if k is not None)
+            mod_held = _pynput_modifier_held(current_keys, "ctrl")
         elif "SHIFT" in mod:
-            mod_held = any(k in current_keys for k in [
-                getattr(pynput_keyboard.Key, "shift", None),
-                getattr(pynput_keyboard.Key, "shift_l", None),
-                getattr(pynput_keyboard.Key, "shift_r", None)
-            ] if k is not None)
+            mod_held = _pynput_modifier_held(current_keys, "shift")
         elif "CMD" in mod or "COMMAND" in mod or "META" in mod or "SUPER" in mod or "WIN" in mod:
-            mod_held = any(k in current_keys for k in [
-                getattr(pynput_keyboard.Key, "cmd", None),
-                getattr(pynput_keyboard.Key, "cmd_l", None),
-                getattr(pynput_keyboard.Key, "cmd_r", None)
-            ] if k is not None)
+            mod_held = _pynput_modifier_held(current_keys, "meta")
 
         # Check target key
-        is_target = False
-        try:
-            if hasattr(key, "char") and key.char and key.char.lower() == target_key_char:
-                is_target = True
-            elif target_key_char == "space" and key == pynput_keyboard.Key.space:
-                is_target = True
-            elif hasattr(pynput_keyboard.Key, target_key_char):
-                is_target = (key == getattr(pynput_keyboard.Key, target_key_char))
-        except Exception:
-            pass
+        is_target = _pynput_key_matches(key, target_key_char)
 
         if is_target:
             self._modifier_held = mod_held
