@@ -1,0 +1,23 @@
+{
+  "style": "hinglish",
+  "sentences": [
+    {"input": "मेरा नाम अहमद है.", "expected": "mera naam ahmad hai."},
+    {"input": "मैं ठीक हूँ.", "expected": "main thik hoon."},
+    {"input": "बहुत अच्छा, अब ठीक है.", "expected": "bahut acha, ab thik hai."},
+    {"input": "वो वापस आ गया है.", "expected": "vo vapas aa gaya hai."},
+    {"input": "क्योंकि मुझे फिर से जाना है.", "expected": "kyunki mujhe fir se jana hai."},
+    {"input": "यह किताब बहुत अच्छी है.", "expected": "ye kitab bahut achi hai."},
+    {"input": "वक्त नहीं है, ठीक है.", "expected": "vakt nahi hai, thik hai."},
+    {"input": "वरना मुझे बताना.", "expected": "varna mujhe batana."},
+    {"input": "वह कल आएगा.", "expected": "wo kal ayega."},
+    {"input": "अच्छा, फिर मिलते हैं.", "expected": "acha, fir milte hain."},
+    {"input": "वहाँ बहुत भीड़ थी.", "expected": "vahan bahut bhid thi."},
+    {"input": "पढ़ाई पूरी कर लो.", "expected": "padhai puri kar lo."},
+    {"input": "बाहर बारिश हो रही है.", "expected": "bahar barish ho rahi hai."},
+    {"input": "जल्दी करो, ट्रेन छूट जाएगी.", "expected": "jaldi karo, train chhut jayegi."},
+    {"input": "मुझे पता नहीं था कि मीटिंग कैंसल हो गई.", "expected": "mujhe pata nahi tha ki meeting cancel ho gai."},
+    {"input": "यह काम आज ही करना होगा.", "expected": "ye kaam aaj hi karna hoga."},
+    {"input": "मैं ठीक हूँ, शुक्रिया.", "expected": "main thik hoon, shukriya."},
+    {"input": "मेरी रिपोर्ट क्लाइंट को भेज दी है.", "expected": "meri report client ko bhej di hai."}
+  ]
+}

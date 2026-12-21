@@ -2069,5 +2069,223 @@ class TestRetranscribeHotkey(unittest.TestCase):
         self.assertTrue(ok_custom)
 
 
+class TestRomanUrduGolden(unittest.TestCase):
+    """Golden-file tests for the deterministic rules converter."""
+
+    def _run_golden(self, filename):
+        import json
+        from core.romanize import to_roman
+
+        path = Path(__file__).resolve().parent / "golden" / filename
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(data["sentences"]), 20 if data["style"] == "roman_urdu" else 10)
+        for item in data["sentences"]:
+            with self.subTest(input=item["input"]):
+                self.assertEqual(to_roman(item["input"], data["style"]), item["expected"])
+
+    def test_golden_roman_urdu(self):
+        self._run_golden("roman_urdu.json")
+
+    def test_golden_hinglish(self):
+        self._run_golden("hinglish.json")
+
+    def test_styles_differ_where_spellings_differ(self):
+        from core.romanize import to_roman
+        self.assertEqual(to_roman("बहुत अच्छा", "roman_urdu"), "bohat achha")
+        self.assertEqual(to_roman("बहुत अच्छा", "hinglish"), "bahut acha")
+
+    def test_loanwords_stay_english(self):
+        from core.romanize import to_roman
+        for style in ("roman_urdu", "hinglish"):
+            self.assertEqual(to_roman("मीटिंग", style), "meeting")
+            self.assertEqual(to_roman("ऑफिस", style), "office")
+            self.assertEqual(to_roman("प्रोजेक्ट", style), "project")
+            self.assertEqual(to_roman("लैपटॉप", style), "laptop")
+            self.assertEqual(to_roman("मीटिंग में ऑफिस का प्रोजेक्ट", style), "meeting mein office ka project")
+
+    def test_empty_and_whitespace_input(self):
+        from core.romanize import to_roman
+        for style in ("roman_urdu", "hinglish"):
+            self.assertEqual(to_roman("", style), "")
+            self.assertEqual(to_roman("   ", style), "   ")
+        self.assertEqual(to_roman(None, "roman_urdu"), "")
+
+    def test_mixed_script_numbers_and_punctuation_kept(self):
+        from core.romanize import to_roman
+        self.assertEqual(
+            to_roman("मेरा laptop ठीक है, 5 बजे मिलते हैं!", "roman_urdu"),
+            "mera laptop theek hai, 5 baje milte hain!",
+        )
+        # Danda and English text stay intact.
+        self.assertEqual(
+            to_roman("मेरा नाम अहमद है। Hello!", "roman_urdu"),
+            "mera naam ahmad hai। Hello!",
+        )
+
+    def test_urdu_script_to_roman(self):
+        from core.romanize import to_roman
+        self.assertEqual(to_roman("میرا نام احمد ہے۔", "roman_urdu"), "mera naam ahmad hai۔")
+        self.assertEqual(
+            to_roman("میں آج آفس جا رہا ہوں۔", "roman_urdu"),
+            "mein aaj office ja raha hoon۔",
+        )
+        self.assertEqual(
+            to_roman("آپ کیسے ہیں؟", "roman_urdu"),
+            "aap kaise hain؟",
+        )
+
+    def test_hinglish_urdu_script_differs(self):
+        from core.romanize import to_roman
+        self.assertEqual(to_roman("بہت اچھا", "hinglish"), "bahut acha")
+
+    def test_unknown_style_falls_back_safely(self):
+        from core.romanize import to_roman
+        self.assertEqual(to_roman("मेरा नाम", "unknown"), "mera naam")
+
+
+class TestConversionMethodSelection(unittest.TestCase):
+    """Test Groq vs rules selection, fallback, and mocked Groq client."""
+
+    def test_active_method_by_key_presence(self):
+        from types import SimpleNamespace
+        from core.convert import active_method
+
+        self.assertEqual(active_method(SimpleNamespace(groq_api_key="")), "rules")
+        self.assertEqual(active_method(SimpleNamespace(groq_api_key="   ")), "rules")
+        self.assertEqual(active_method(SimpleNamespace(groq_api_key="gsk_test_fake")), "groq")
+        self.assertEqual(active_method(AppConfig()), "rules")
+        self.assertEqual(active_method(SimpleNamespace()), "rules")
+
+    def test_convert_uses_rules_without_key(self):
+        from core.convert import convert_text
+        cfg = AppConfig(groq_api_key="")
+        converted, method = convert_text("मेरा नाम अहमद है.", "roman_urdu", cfg)
+        self.assertEqual(converted, "mera naam ahmad hai.")
+        self.assertEqual(method, "rules")
+
+    def test_convert_uses_groq_when_key_present(self):
+        from types import SimpleNamespace
+        from core.convert import convert_text
+
+        cfg = SimpleNamespace(groq_api_key="gsk_test_fake")
+        calls = []
+
+        def fake_groq(text, style, api_key):
+            calls.append((text, style, api_key))
+            return "mera naam ahmad hai"
+
+        converted, method = convert_text("मेरा नाम अहमद है", "roman_urdu", cfg, groq_call=fake_groq)
+        self.assertEqual(converted, "mera naam ahmad hai")
+        self.assertEqual(method, "groq")
+        self.assertEqual(calls, [("मेरा नाम अहमद है", "roman_urdu", "gsk_test_fake")])
+
+    def test_groq_failure_falls_back_to_rules(self):
+        from types import SimpleNamespace
+        from core.convert import convert_text
+
+        cfg = SimpleNamespace(groq_api_key="gsk_test_fake")
+
+        def failing_groq(text, style, api_key):
+            raise TimeoutError("Groq request timed out")
+
+        converted, method = convert_text("मैं ठीक हूँ", "roman_urdu", cfg, groq_call=failing_groq)
+        self.assertEqual(converted, "main theek hoon")
+        self.assertEqual(method, "rules")
+
+    def test_groq_empty_response_falls_back_to_rules(self):
+        from types import SimpleNamespace
+        from core.convert import convert_text
+
+        cfg = SimpleNamespace(groq_api_key="gsk_test_fake")
+        converted, method = convert_text(
+            "मैं ठीक हूँ", "hinglish", cfg, groq_call=lambda t, s, k: "   "
+        )
+        self.assertEqual(converted, "main thik hoon")
+        self.assertEqual(method, "rules")
+
+    def test_default_groq_call_with_mocked_client(self):
+        from types import SimpleNamespace, ModuleType
+        import sys
+        from unittest.mock import patch
+        from core.convert import convert_text, build_prompt
+
+        recorded = {}
+
+        class FakeCompletions:
+            def create(self, **kwargs):
+                recorded["kwargs"] = kwargs
+                msg = SimpleNamespace(content="main theek hoon")
+                return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+        class FakeClient:
+            def __init__(self, api_key=None, timeout=None):
+                recorded["api_key"] = api_key
+                recorded["timeout"] = timeout
+                self.chat = SimpleNamespace(completions=FakeCompletions())
+
+        fake_groq = ModuleType("groq")
+        fake_groq.Groq = FakeClient
+
+        cfg = SimpleNamespace(groq_api_key="gsk_test_fake")
+        with patch.dict(sys.modules, {"groq": fake_groq}):
+            converted, method = convert_text("मैं ठीक हूँ", "roman_urdu", cfg)
+
+        self.assertEqual(converted, "main theek hoon")
+        self.assertEqual(method, "groq")
+        self.assertEqual(recorded["api_key"], "gsk_test_fake")
+        self.assertIsNotNone(recorded["timeout"])
+        self.assertIn("Roman Urdu", recorded["kwargs"]["messages"][0]["content"])
+        self.assertIn("English words", recorded["kwargs"]["messages"][0]["content"])
+        self.assertIn("Output only the converted text", recorded["kwargs"]["messages"][0]["content"])
+
+    def test_default_groq_call_failure_falls_back_to_rules(self):
+        from types import SimpleNamespace, ModuleType
+        import sys
+        from unittest.mock import patch
+        from core.convert import convert_text
+
+        class FailingCompletions:
+            def create(self, **kwargs):
+                raise ConnectionError("network down")
+
+        class FakeClient:
+            def __init__(self, api_key=None, timeout=None):
+                self.chat = SimpleNamespace(completions=FailingCompletions())
+
+        fake_groq = ModuleType("groq")
+        fake_groq.Groq = FakeClient
+
+        cfg = SimpleNamespace(groq_api_key="gsk_test_fake")
+        with patch.dict(sys.modules, {"groq": fake_groq}):
+            converted, method = convert_text("बहुत अच्छा", "hinglish", cfg)
+        self.assertEqual(converted, "bahut acha")
+        self.assertEqual(method, "rules")
+
+    def test_empty_and_native_and_mixed_input(self):
+        from core.convert import convert_text
+        cfg = AppConfig(groq_api_key="")
+
+        self.assertEqual(convert_text("", "roman_urdu", cfg), ("", "rules"))
+        self.assertEqual(convert_text("   ", "hinglish", cfg), ("   ", "rules"))
+        # Native style: text untouched.
+        self.assertEqual(convert_text("मेरा नाम", "native", cfg), ("मेरा नाम", "rules"))
+        # Mixed script and punctuation.
+        converted, method = convert_text("मेरा laptop ठीक है, 5 बजे!", "roman_urdu", cfg)
+        self.assertEqual(converted, "mera laptop theek hai, 5 baje!")
+        self.assertEqual(method, "rules")
+
+    def test_prompt_for_both_styles(self):
+        from core.convert import build_prompt
+        self.assertIn("Roman Urdu", build_prompt("roman_urdu"))
+        self.assertIn("Hinglish", build_prompt("hinglish"))
+
+    def test_transcription_language_rule(self):
+        from core.convert import transcription_language
+        self.assertEqual(transcription_language("roman_urdu"), "ur")
+        self.assertEqual(transcription_language("hinglish"), "hi")
+        self.assertIsNone(transcription_language("native"))
+        self.assertIsNone(transcription_language(None))
+
+
 if __name__ == "__main__":
     unittest.main()

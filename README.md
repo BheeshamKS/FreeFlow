@@ -126,6 +126,11 @@ macOS requires Accessibility permissions for global shortcut detection and text 
 ### Windows
 Runs out of the box with standard user permissions. Windows 11 on ARM is supported via built-in x64 emulation.
 
+### Roman Urdu / Hinglish Output
+FreeFlow can type Pakistani Urdu and Hinglish in Latin letters (WhatsApp style) with the **Output style** setting (Native script / Roman Urdu / Hinglish). With a Groq API key, a Groq Llama model converts the transcript. Without a key, a built-in rule converter changes Devanagari to Latin script.
+
+Hindi/Urdu mode for Pakistani Urdu speech is untested on real audio. It needs a `small` or larger Whisper model.
+
 ---
 
 ## Contributing & Reporting Issues
