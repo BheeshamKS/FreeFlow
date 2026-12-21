@@ -1,25 +1,25 @@
 """
 FreeFlow Audio Recorder
-Streams high-fidelity audio from the microphone into memory and outputs a 16-bit PCM WAV file.
-Supports sounddevice/PortAudio primary engine with automatic native Linux fallback
-using parecord (PulseAudio/PipeWire), arecord (ALSA), or ffmpeg.
-Calculates real-time audio volume levels for animated HUD feedback.
+Streams 16-bit PCM WAV audio from the microphone directly to disk
+(`~/.cache/freeflow/last_recording.wav`) while recording, so a crash keeps
+everything recorded so far. Supports sounddevice/PortAudio primary engine with
+automatic native Linux fallback using parecord (PulseAudio/PipeWire), arecord
+(ALSA), or ffmpeg. Calculates real-time audio volume levels for HUD feedback.
 """
 
 import logging
-import math
 import os
 import shutil
 import signal
+import struct
 import subprocess
-import tempfile
 import time
 from typing import List, Optional
 
 import numpy as np
-from scipy.io import wavfile
 
-from core.platform import get_audio_temp_path, is_linux, is_macos, is_windows
+from core.platform import is_linux, is_macos, is_windows
+from core.recording_store import DIR_MODE, FILE_MODE, last_recording_path
 
 # Safely attempt sounddevice import (may fail with OSError if PortAudio is not installed)
 try:
@@ -36,6 +36,102 @@ except ImportError:
         return None
 
 logger = logging.getLogger("FreeFlow.Recorder")
+
+
+def _ensure_parent_dir(path: str) -> None:
+    """Create the parent folder of a recording file with 0700 permissions."""
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True, mode=DIR_MODE)
+        try:
+            os.chmod(parent, DIR_MODE)
+        except OSError:
+            pass
+
+
+class StreamingWavWriter:
+    """Write a 16-bit PCM WAV file incrementally.
+
+    The RIFF/data header sizes are updated after every write, so the file is
+    always a valid WAV file and holds every recorded frame if the app crashes.
+    The file is created with 0600 permissions.
+    """
+
+    HEADER_SIZE = 44
+
+    def __init__(self, path: str, sample_rate: int = 16000, channels: int = 1):
+        self.path = str(path)
+        self.sample_rate = int(sample_rate)
+        self.channels = int(channels)
+        self._data_bytes = 0
+        self._file = None
+
+        _ensure_parent_dir(self.path)
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
+        self._file = os.fdopen(fd, "wb")
+        try:
+            os.chmod(self.path, FILE_MODE)
+        except OSError:
+            pass
+        self._write_header()
+
+    @property
+    def data_bytes(self) -> int:
+        return self._data_bytes
+
+    @property
+    def duration_seconds(self) -> float:
+        bytes_per_second = max(1, self.sample_rate * self.channels * 2)
+        return self._data_bytes / float(bytes_per_second)
+
+    def _write_header(self) -> None:
+        if self._file is None:
+            return
+        byte_rate = self.sample_rate * self.channels * 2
+        block_align = self.channels * 2
+        header = struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF",
+            36 + self._data_bytes,
+            b"WAVE",
+            b"fmt ",
+            16,
+            1,
+            self.channels,
+            self.sample_rate,
+            byte_rate,
+            block_align,
+            16,
+            b"data",
+            self._data_bytes,
+        )
+        self._file.seek(0)
+        self._file.write(header)
+        self._file.seek(0, os.SEEK_END)
+        self._file.flush()
+
+    def write_int16(self, data: bytes) -> None:
+        """Append raw int16 little-endian PCM bytes and refresh the WAV header."""
+        if self._file is None or not data:
+            return
+        self._file.seek(0, os.SEEK_END)
+        self._file.write(data)
+        self._data_bytes += len(data)
+        self._write_header()
+
+    def close(self) -> None:
+        """Finalize header and close the file."""
+        if self._file is None:
+            return
+        try:
+            self._write_header()
+            try:
+                os.fsync(self._file.fileno())
+            except OSError:
+                pass
+        finally:
+            self._file.close()
+            self._file = None
 
 
 def list_input_devices() -> List[dict]:
@@ -114,7 +210,7 @@ def resolve_device_index(device_val) -> Optional[int]:
 class AudioRecorder(QObject):
     """
     Microphone recorder with dual engine support:
-    - Primary: sounddevice (in-memory streaming with live RMS visualizer)
+    - Primary: sounddevice (streams frames to a WAV file on disk while recording)
     - Fallback: native Linux parecord / arecord / ffmpeg (zero external native dependencies)
     """
 
@@ -124,20 +220,28 @@ class AudioRecorder(QObject):
     audio_level = pyqtSignal(float) if QObject is not None else None  # Normalized RMS level (0.0 to 1.0)
     error_occurred = pyqtSignal(str) if QObject is not None else None
 
-    def __init__(self, sample_rate: int = 16000, channels: int = 1, device: Optional[str] = None):
+    def __init__(
+        self,
+        sample_rate: int = 16000,
+        channels: int = 1,
+        device: Optional[str] = None,
+        output_path: Optional[str] = None,
+    ):
         super().__init__()
         self.sample_rate = sample_rate
         self.channels = channels
         self.device = device
+        self._output_path = output_path
 
         self._stream = None
-        self._chunks: List[np.ndarray] = []
+        self._writer: Optional[StreamingWavWriter] = None
         self._is_recording = False
         self._start_time = 0.0
+        self._target_path: Optional[str] = None
 
         # Subprocess fallback handle (for native recording tools)
         self._subproc: Optional[subprocess.Popen] = None
-        self._subproc_wav_path = get_audio_temp_path()
+        self._subproc_wav_path: Optional[str] = None
 
         # Log backend status
         if sd is not None:
@@ -148,6 +252,14 @@ class AudioRecorder(QObject):
     @property
     def is_recording(self) -> bool:
         return self._is_recording
+
+    def _resolve_target_path(self) -> str:
+        """Return the WAV path where audio is streamed (saved last_recording.wav by default)."""
+        return self._output_path or str(last_recording_path())
+
+    def _open_writer(self, path: str) -> StreamingWavWriter:
+        """Open a streaming WAV writer for the target path."""
+        return StreamingWavWriter(path, self.sample_rate, self.channels)
 
     def set_device(self, device: Optional[str]):
         """Update active input microphone device."""
@@ -161,21 +273,25 @@ class AudioRecorder(QObject):
             logger.warning("Recorder already running.")
             return True
 
-        self._chunks = []
         self._start_time = time.time()
+        self._target_path = self._resolve_target_path()
 
         # Engine 1: sounddevice (if PortAudio is installed)
         if sd is not None:
+            writer = None
             try:
+                writer = self._open_writer(self._target_path)
                 target_dev = resolve_device_index(self.device)
-                self._stream = sd.InputStream(
+                stream = sd.InputStream(
                     samplerate=self.sample_rate,
                     channels=self.channels,
                     dtype="float32",
                     device=target_dev,
                     callback=self._audio_callback
                 )
-                self._stream.start()
+                self._stream = stream
+                stream.start()
+                self._writer = writer
                 self._is_recording = True
                 dev_name = self.device or "system default"
                 logger.info(f"sounddevice recording started on '{dev_name}' (rate={self.sample_rate}Hz, channels={self.channels})")
@@ -185,7 +301,18 @@ class AudioRecorder(QObject):
                 return True
             except Exception as e:
                 logger.warning(f"sounddevice start failed ({e}). Switching to native fallback engine...")
-                self._stream = None
+                if self._stream is not None:
+                    try:
+                        self._stream.close()
+                    except Exception:
+                        pass
+                    self._stream = None
+                if writer is not None:
+                    try:
+                        writer.close()
+                    except Exception:
+                        pass
+                self._writer = None
 
         # Engine 2: Native Linux Subprocess Fallback (parecord, arecord, ffmpeg)
         return self._start_native_fallback()
@@ -194,6 +321,8 @@ class AudioRecorder(QObject):
         """Start audio recording via system tools (parecord, arecord, ffmpeg)."""
         cmd = None
         engine_name = "unknown"
+        self._subproc_wav_path = self._target_path or self._resolve_target_path()
+        _ensure_parent_dir(self._subproc_wav_path)
 
         if is_windows():
             if shutil.which("ffmpeg"):
@@ -300,14 +429,23 @@ class AudioRecorder(QObject):
             return False
 
     def _audio_callback(self, indata: np.ndarray, frames: int, time_info, status):
-        """Streaming callback executed in sounddevice audio thread."""
+        """Streaming callback executed in sounddevice audio thread.
+
+        Writes int16 PCM frames straight to the WAV file on disk so the
+        recording survives a crash or power loss.
+        """
         if status:
             logger.debug(f"Audio stream status notice: {status}")
 
         if not self._is_recording:
             return
 
-        self._chunks.append(indata.copy())
+        if self._writer is not None and len(indata) > 0:
+            try:
+                pcm = (indata * 32767.0).clip(-32768, 32767).astype(np.int16)
+                self._writer.write_int16(np.ascontiguousarray(pcm).tobytes())
+            except Exception as e:
+                logger.debug(f"Failed to stream audio frame to disk: {e}")
 
         # Calculate RMS amplitude for real-time visualizer
         if self.audio_level and len(indata) > 0:
@@ -317,6 +455,15 @@ class AudioRecorder(QObject):
                 self.audio_level.emit(level)
             except Exception:
                 pass
+
+    def _discard_target(self, path: Optional[str]) -> None:
+        if not path:
+            return
+        try:
+            if os.path.isfile(path):
+                os.remove(path)
+        except OSError:
+            pass
 
     def stop(self) -> Optional[str]:
         """
@@ -339,30 +486,23 @@ class AudioRecorder(QObject):
             finally:
                 self._stream = None
 
-            if not self._chunks:
+            writer = self._writer
+            self._writer = None
+            if writer is None:
                 logger.warning("No audio frames recorded.")
                 return None
 
-            if duration < 0.3:
+            writer.close()
+            wav_path = writer.path
+            if writer.data_bytes == 0 or duration < 0.3:
                 logger.info(f"Discarding recording: too short ({duration:.2f}s).")
+                self._discard_target(wav_path)
                 return None
 
-            try:
-                audio_data = np.concatenate(self._chunks, axis=0)
-                audio_int16 = (audio_data * 32767.0).clip(-32768, 32767).astype(np.int16)
-                wav_path = get_audio_temp_path()
-                wavfile.write(wav_path, self.sample_rate, audio_int16)
-                logger.info(f"Recorded {duration:.2f}s audio saved to {wav_path}")
-
-                if self.recording_stopped:
-                    self.recording_stopped.emit(wav_path)
-                return wav_path
-            except Exception as e:
-                err_msg = f"Failed to save recorded audio: {e}"
-                logger.error(err_msg)
-                if self.error_occurred:
-                    self.error_occurred.emit(err_msg)
-                return None
+            logger.info(f"Recorded {duration:.2f}s audio saved to {wav_path}")
+            if self.recording_stopped:
+                self.recording_stopped.emit(wav_path)
+            return wav_path
 
         # 2. Handle native subprocess recorder if active
         if self._subproc:
@@ -380,9 +520,14 @@ class AudioRecorder(QObject):
 
             if duration < 0.3:
                 logger.info(f"Discarding recording: too short ({duration:.2f}s).")
+                self._discard_target(self._subproc_wav_path)
                 return None
 
-            if os.path.isfile(self._subproc_wav_path) and os.path.getsize(self._subproc_wav_path) > 100:
+            if self._subproc_wav_path and os.path.isfile(self._subproc_wav_path) and os.path.getsize(self._subproc_wav_path) > 100:
+                try:
+                    os.chmod(self._subproc_wav_path, FILE_MODE)
+                except OSError:
+                    pass
                 logger.info(f"Fallback audio saved to {self._subproc_wav_path} ({duration:.2f}s)")
                 if self.recording_stopped:
                     self.recording_stopped.emit(self._subproc_wav_path)
