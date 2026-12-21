@@ -6,9 +6,120 @@ always-on-top rendering across Linux X11 and Wayland desktops.
 """
 
 import math
+import os
 import random
+import shutil
+import subprocess
+import tempfile
 import time
 from typing import List, Optional
+
+
+def is_wayland_session() -> bool:
+    """Return True when running under a Wayland compositor session."""
+    session = os.environ.get("XDG_SESSION_TYPE", "").lower()
+    return "wayland" in session or bool(os.environ.get("WAYLAND_DISPLAY"))
+
+
+def is_kde_wayland_session() -> bool:
+    """Return True when running on KDE Plasma with KWin and Wayland."""
+    if not is_wayland_session():
+        return False
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
+    return "KDE" in desktop or bool(os.environ.get("KDE_FULL_SESSION"))
+
+
+HUD_CAPTION_PREFIX = "FreeFlow HUD"
+
+
+def is_hud_caption(caption: str) -> bool:
+    """Return True if a window caption belongs to the floating HUD capsule.
+
+    Qt appends the application display name on KWin Wayland, so the real
+    caption is "FreeFlow HUD — FreeFlow". Match the prefix only, and never
+    match the Hub window ("FreeFlow").
+    """
+    return isinstance(caption, str) and caption.startswith(HUD_CAPTION_PREFIX)
+
+
+# One-shot KWin script that moves the HUD capsule to the bottom center.
+# On Wayland, clients cannot position their own windows; KWin scripting can.
+KWIN_HUD_MONITOR_PLUGIN = "freeflow_hud_monitor"
+
+# Persistent KWin script: moves the HUD to the bottom and keeps keyboard focus on
+# the user's previous window (Wayland top-level windows gain focus on map).
+KWIN_HUD_MONITOR_SCRIPT = """
+var ffLastActive = null;
+function ffIsHud(w) {
+  try { return !!w && typeof w.caption === "string" && w.caption.indexOf("FreeFlow HUD") === 0; } catch (err) { return false; }
+}
+function ffPlaceHud(w) {
+  try {
+    if (!ffIsHud(w)) { return; }
+    var area = workspace.clientArea(KWin.MaximizeArea, w);
+    if (area && area.width > 0 && area.height > 0) {
+      var x = area.x + Math.round((area.width - w.width) / 2);
+      var y = area.y + area.height - w.height - 70;
+      w.frameGeometry = { x: x, y: y, width: w.width, height: w.height };
+    }
+    w.keepAbove = true;
+    w.skipTaskbar = true;
+    w.skipSwitcher = true;
+  } catch (err) {}
+}
+function ffRestoreFocus() {
+  try {
+    if (!ffLastActive) { return; }
+    var wins = workspace.windowList();
+    for (var i = 0; i < wins.length; i++) {
+      if (wins[i] === ffLastActive) {
+        workspace.activeWindow = ffLastActive;
+        return;
+      }
+    }
+  } catch (err) {}
+}
+workspace.windowAdded.connect(function (w) {
+  if (ffIsHud(w)) {
+    ffPlaceHud(w);
+    ffRestoreFocus();
+  }
+});
+workspace.windowActivated.connect(function (w) {
+  if (ffIsHud(w)) {
+    ffPlaceHud(w);
+    ffRestoreFocus();
+  } else if (w) {
+    ffLastActive = w;
+  }
+});
+(function () {
+  var wins = workspace.windowList();
+  for (var i = 0; i < wins.length; i++) {
+    if (ffIsHud(wins[i])) { ffPlaceHud(wins[i]); }
+  }
+})();
+"""
+
+KWIN_HUD_POSITION_SCRIPT = """
+(function () {
+  try {
+    var list = workspace.windowList();
+    for (var i = 0; i < list.length; i++) {
+      var w = list[i];
+      if (w.caption && typeof w.caption === "string" && w.caption.indexOf("FreeFlow HUD") === 0) {
+        var area = workspace.clientArea(KWin.MaximizeArea, w);
+        if (area && area.width > 0 && area.height > 0) {
+          var x = area.x + Math.round((area.width - w.width) / 2);
+          var y = area.y + area.height - w.height - 70;
+          w.frameGeometry = { x: x, y: y, width: w.width, height: w.height };
+          w.keepAbove = true;
+        }
+      }
+    }
+  } catch (err) {}
+})();
+"""
 
 try:
     from PyQt6.QtCore import Qt, QTimer, QPoint, QPointF, QRectF, pyqtSignal
@@ -37,14 +148,23 @@ class RecordingHUD(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
 
-        # Linux Window Flags:
-        # ToolTip + Frameless + WindowStaysOnTopHint is the most robust cross-distro combination
-        # on modern X11 and Wayland (GNOME/Mutter, KDE/KWin, Pop!_OS) to float above all apps.
-        self.setWindowFlags(
+        # Window Flags:
+        # On Wayland, Qt.ToolTip is mapped to an xdg_popup surface that needs a parent
+        # window. With no parent it is never shown (e.g. KDE Plasma / KWin Wayland on
+        # Arch / CachyOS). Use a normal frameless top-level window there instead.
+        # On X11 and other desktops, ToolTip + Frameless + StaysOnTop floats above all apps.
+        flags = (
             Qt.WindowType.FramelessWindowHint |
-            Qt.WindowType.WindowStaysOnTopHint |
-            Qt.WindowType.ToolTip
+            Qt.WindowType.WindowStaysOnTopHint
         )
+        if is_wayland_session():
+            flags |= Qt.WindowType.WindowDoesNotAcceptFocus
+        else:
+            flags |= Qt.WindowType.ToolTip
+        self.setWindowFlags(flags)
+
+        # Stable caption so KWin scripting can find and move the capsule on Wayland
+        self.setWindowTitle("FreeFlow HUD")
 
         # Translucent background & no focus stealing
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -52,6 +172,11 @@ class RecordingHUD(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self.setFixedSize(420, 58)
+
+        # Error-state action button geometry (shared by paint and hit-testing)
+        self._retry_rect = QRectF(self.width() - 182.0, 16.0, 72.0, 26.0)
+        self._solutions_rect = QRectF(self.width() - 104.0, 16.0, 92.0, 26.0)
+        self._solutions_only_rect = QRectF(self.width() - 114.0, 16.0, 100.0, 26.0)
 
         # State management
         self.state = "hidden"
@@ -78,6 +203,12 @@ class RecordingHUD(QWidget):
         self.hide_timer.setSingleShot(True)
         self.hide_timer.timeout.connect(self.hide_hud)
 
+        # On KDE Wayland, install a KWin script that positions the bubble at the
+        # bottom and returns keyboard focus to the user's previous window.
+        # Skip this in headless test runs so tests never touch the live KWin session.
+        if is_kde_wayland_session() and os.environ.get("QT_QPA_PLATFORM", "") != "offscreen":
+            self._load_kwin_monitor()
+
     def snap_to_screen(self):
         """Center the HUD capsule above the bottom dock/taskbar."""
         screen = QApplication.primaryScreen()
@@ -87,6 +218,75 @@ class RecordingHUD(QWidget):
             # 70px above bottom to ensure clearance over Pop!_OS COSMIC / GNOME docks
             y = int(geom.bottom() - self.height() - 70)
             self.move(x, y)
+
+    def _load_kwin_monitor(self):
+        """Load the persistent KWin monitor script once per app run (KDE Wayland)."""
+        try:
+            qdbus = shutil.which("qdbus6") or shutil.which("qdbus")
+            if not qdbus:
+                return
+            script_path = os.path.join(tempfile.gettempdir(), "freeflow_hud_monitor.js")
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write(KWIN_HUD_MONITOR_SCRIPT)
+            subprocess.run(
+                [qdbus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", KWIN_HUD_MONITOR_PLUGIN],
+                capture_output=True, timeout=1.0
+            )
+            # Give KWin time to finish unloading any previous copy.
+            time.sleep(0.25)
+            res = subprocess.run(
+                [qdbus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", script_path, KWIN_HUD_MONITOR_PLUGIN],
+                capture_output=True, text=True, timeout=1.0
+            )
+            script_id = res.stdout.strip()
+            if not script_id.isdigit():
+                return
+            subprocess.run(
+                [qdbus, "org.kde.KWin", f"/Scripting/Script{script_id}", "org.kde.kwin.Script.run"],
+                capture_output=True, timeout=1.0
+            )
+        except Exception:
+            pass
+
+    def _move_via_kwin(self):
+        """Move the HUD to the bottom center via KWin D-Bus scripting (KDE Wayland)."""
+        try:
+            qdbus = shutil.which("qdbus6") or shutil.which("qdbus")
+            if not qdbus:
+                return
+            script_path = os.path.join(
+                tempfile.gettempdir(), f"freeflow_hud_position_{os.getpid()}.js"
+            )
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write(KWIN_HUD_POSITION_SCRIPT)
+            # Unique plugin name each time so KWin never reuses an unloaded script.
+            plugin_name = f"freeflow_hud_position_{os.getpid()}_{time.monotonic_ns()}"
+            res = subprocess.run(
+                [qdbus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", script_path, plugin_name],
+                capture_output=True, text=True, timeout=1.0
+            )
+            script_id = res.stdout.strip()
+            if not script_id.isdigit():
+                return
+            subprocess.run(
+                [qdbus, "org.kde.KWin", f"/Scripting/Script{script_id}", "org.kde.kwin.Script.run"],
+                capture_output=True, timeout=1.0
+            )
+            subprocess.run(
+                [qdbus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", plugin_name],
+                capture_output=True, timeout=1.0
+            )
+        except Exception:
+            pass
+
+    def _present(self):
+        """Show and raise the HUD, then place it at the bottom on KDE Wayland."""
+        self.show()
+        self.raise_()
+        if is_kde_wayland_session():
+            # KWin maps the window asynchronously, so retry until it exists.
+            for delay in (60, 150, 350, 700):
+                QTimer.singleShot(delay, self._move_via_kwin)
 
     def set_error(
         self,
@@ -109,24 +309,25 @@ class RecordingHUD(QWidget):
             self.status_message = message or "Listening..."
             self._record_start_time = time.time()
             self.snap_to_screen()
-            self.show()
-            self.raise_()
+            self._present()
             if not self.anim_timer.isActive():
                 self.anim_timer.start(33)
 
         elif new_state == "transcribing":
             self.setCursor(Qt.CursorShape.ArrowCursor)
             self.status_message = message or "Transcribing..."
-            self.show()
-            self.raise_()
+            if not self.isVisible():
+                self.snap_to_screen()
+            self._present()
             if not self.anim_timer.isActive():
                 self.anim_timer.start(33)
 
         elif new_state == "formatting":
             self.setCursor(Qt.CursorShape.ArrowCursor)
             self.status_message = message or "Polishing with AI..."
-            self.show()
-            self.raise_()
+            if not self.isVisible():
+                self.snap_to_screen()
+            self._present()
             if not self.anim_timer.isActive():
                 self.anim_timer.start(33)
 
@@ -134,8 +335,9 @@ class RecordingHUD(QWidget):
             self.setCursor(Qt.CursorShape.ArrowCursor)
             self.status_message = message or "Dictated"
             self.anim_timer.stop()
-            self.show()
-            self.raise_()
+            if not self.isVisible():
+                self.snap_to_screen()
+            self._present()
             self.update()
             self.hide_timer.start(1800)
 
@@ -144,8 +346,9 @@ class RecordingHUD(QWidget):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             self.status_message = message or "Transcription Failed"
             self.anim_timer.stop()
-            self.show()
-            self.raise_()
+            if not self.isVisible():
+                self.snap_to_screen()
+            self._present()
             self.update()
             # Give user 8 seconds to click for solutions before auto-dismissing
             self.hide_timer.start(8000)
@@ -189,8 +392,7 @@ class RecordingHUD(QWidget):
         if self.state == "error":
             pos = event.position()
             if self.recovery_available:
-                retry_rect = QRectF(float(self.width() - 204.0), 16.0, 84.0, 26.0)
-                if retry_rect.contains(pos):
+                if self._retry_rect.contains(pos):
                     if self.retry_requested:
                         self.retry_requested.emit()
                     event.accept()
@@ -295,8 +497,8 @@ class RecordingHUD(QWidget):
 
         if self.state == "error":
             # Confine error text so it doesn't collide with action pills, and use clean elision
-            right_margin = 196 if self.recovery_available else 130
-            avail_w = int(self.width() - 48 - right_margin)
+            buttons_left = self._retry_rect.left() if self.recovery_available else self._solutions_only_rect.left()
+            avail_w = max(40, int(buttons_left - 10 - 48))
             metrics = painter.fontMetrics()
             elided = metrics.elidedText(self.status_message, Qt.TextElideMode.ElideRight, avail_w)
             text_rect = QRectF(48, 12, float(avail_w), 34)
@@ -354,46 +556,25 @@ class RecordingHUD(QWidget):
 
             if self.recovery_available:
                 # 1. "Retry" button
-                retry_w = 72.0
-                retry_h = 26.0
-                retry_x = float(self.width() - 182.0)
-                retry_y = float((self.height() - retry_h) / 2.0)
-                retry_rect = QRectF(retry_x, retry_y, retry_w, retry_h)
-
                 painter.setBrush(QBrush(QColor(24, 24, 28)))
                 painter.setPen(QPen(QColor(0, 230, 118, 180), 1.0))
-                painter.drawRoundedRect(retry_rect, 6.0, 6.0)
+                painter.drawRoundedRect(self._retry_rect, 6.0, 6.0)
 
                 painter.setPen(QColor(0, 230, 118))
-                painter.drawText(retry_rect, int(Qt.AlignmentFlag.AlignCenter), "Retry")
+                painter.drawText(self._retry_rect, int(Qt.AlignmentFlag.AlignCenter), "Retry")
 
                 # 2. "Solutions →" button
-                sol_w = 92.0
-                sol_h = 26.0
-                sol_x = float(self.width() - sol_w - 12.0)
-                sol_y = retry_y
-                sol_rect = QRectF(sol_x, sol_y, sol_w, sol_h)
-
                 painter.setBrush(QBrush(QColor(24, 24, 28)))
                 painter.setPen(QPen(QColor(38, 38, 46), 1.0))
-                painter.drawRoundedRect(sol_rect, 6.0, 6.0)
+                painter.drawRoundedRect(self._solutions_rect, 6.0, 6.0)
 
                 painter.setPen(QColor(255, 205, 210))
-                painter.drawText(sol_rect, int(Qt.AlignmentFlag.AlignCenter), "Solutions →")
+                painter.drawText(self._solutions_rect, int(Qt.AlignmentFlag.AlignCenter), "Solutions →")
             else:
                 # Single "Solutions →" button
-                btn_w = 100.0
-                btn_h = 26.0
-                btn_x = float(self.width() - btn_w - 14.0)
-                btn_y = float((self.height() - btn_h) / 2.0)
-                btn_rect = QRectF(btn_x, btn_y, btn_w, btn_h)
-
                 painter.setBrush(QBrush(QColor(24, 24, 28)))
                 painter.setPen(QPen(QColor(38, 38, 46), 1.0))
-                painter.drawRoundedRect(btn_rect, 6.0, 6.0)
+                painter.drawRoundedRect(self._solutions_only_rect, 6.0, 6.0)
 
                 painter.setPen(QColor(255, 205, 210))
-                painter.drawText(btn_rect, int(Qt.AlignmentFlag.AlignCenter), "Solutions →")
-
-                painter.setPen(QColor(255, 205, 210))
-                painter.drawText(btn_rect, int(Qt.AlignmentFlag.AlignCenter), "View Solutions →")
+                painter.drawText(self._solutions_only_rect, int(Qt.AlignmentFlag.AlignCenter), "Solutions →")

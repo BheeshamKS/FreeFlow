@@ -376,6 +376,84 @@ class TestHUDEnhancements(unittest.TestCase):
         self.assertEqual(received_errors, ["401 Unauthorized Key"])
         hud.hide_hud()
 
+    def test_hud_wayland_uses_top_level_window_flags(self):
+        """On Wayland (KDE Plasma / KWin), ToolTip creates a parentless popup that never shows."""
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from ui.hud import RecordingHUD
+
+        with patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-1"}):
+            hud = RecordingHUD()
+            flags = hud.windowFlags()
+            window_type = flags & Qt.WindowType.WindowType_Mask
+            self.assertEqual(window_type, Qt.WindowType.Window)
+            self.assertNotEqual(window_type, Qt.WindowType.ToolTip)
+            self.assertTrue(bool(flags & Qt.WindowType.FramelessWindowHint))
+            self.assertTrue(bool(flags & Qt.WindowType.WindowStaysOnTopHint))
+            hud.hide_hud()
+
+        with patch.dict(os.environ, {"XDG_SESSION_TYPE": "x11", "WAYLAND_DISPLAY": ""}):
+            hud_x11 = RecordingHUD()
+            window_type = hud_x11.windowFlags() & Qt.WindowType.WindowType_Mask
+            self.assertEqual(window_type, Qt.WindowType.ToolTip)
+            hud_x11.hide_hud()
+
+    def test_hud_error_buttons_hitbox_matches_layout(self):
+        from PyQt6.QtCore import Qt, QPointF
+        from PyQt6.QtGui import QMouseEvent
+        from ui.hud import RecordingHUD
+
+        hud = RecordingHUD()
+        hud.set_error("Error", error_details="detail", recovery_available=True)
+        retry_hits, sol_hits = [], []
+        hud.retry_requested.connect(lambda: retry_hits.append(True))
+        hud.solutions_requested.connect(lambda d: sol_hits.append(d))
+
+        # Retry button area from layout
+        c = hud._retry_rect.center()
+        hud.mousePressEvent(QMouseEvent(
+            QMouseEvent.Type.MouseButtonPress, c, c,
+            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier
+        ))
+        self.assertEqual(retry_hits, [True])
+        self.assertEqual(sol_hits, [])
+
+        # Solutions button area from layout
+        hud.set_error("Error", error_details="detail", recovery_available=True)
+        c = hud._solutions_rect.center()
+        hud.mousePressEvent(QMouseEvent(
+            QMouseEvent.Type.MouseButtonPress, c, c,
+            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier
+        ))
+        self.assertEqual(sol_hits, ["detail"])
+        hud.hide_hud()
+
+    def test_kwin_scripts_match_hud_caption_prefix(self):
+        """KWin reports the HUD caption as 'FreeFlow HUD — FreeFlow' on Wayland."""
+        from ui.hud import (
+            is_hud_caption, KWIN_HUD_MONITOR_SCRIPT, KWIN_HUD_POSITION_SCRIPT
+        )
+        self.assertTrue(is_hud_caption("FreeFlow HUD"))
+        self.assertTrue(is_hud_caption("FreeFlow HUD — FreeFlow"))
+        self.assertFalse(is_hud_caption("FreeFlow"))
+        self.assertFalse(is_hud_caption("FreeFlow Hub"))
+        self.assertFalse(is_hud_caption(""))
+        for script in (KWIN_HUD_MONITOR_SCRIPT, KWIN_HUD_POSITION_SCRIPT):
+            self.assertIn('indexOf("FreeFlow HUD") === 0', script)
+            self.assertNotIn('caption === "FreeFlow HUD"', script)
+
+    def test_clipboard_restore_timing(self):
+        """Wayland keeps dictated text on the clipboard; restore waits >= 1.5s."""
+        from core.injector import (
+            CLIPBOARD_RESTORE_DELAY_SECONDS, should_restore_clipboard
+        )
+        self.assertGreaterEqual(CLIPBOARD_RESTORE_DELAY_SECONDS, 1.5)
+        self.assertFalse(should_restore_clipboard(True, True))
+        self.assertFalse(should_restore_clipboard(False, False))
+        self.assertTrue(should_restore_clipboard(True, False))
+
     def test_troubleshooting_dialog_presentation(self):
         from core.troubleshooting import diagnose_error
         from ui.troubleshooting_dialog import TroubleshootingDialog

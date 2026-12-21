@@ -23,9 +23,9 @@ def _get_exec_command(start_minimized: bool = False) -> str:
 
     flag_str = " ".join(flags)
 
-    # Check if running as Linux AppImage
+    # Check if running as Linux AppImage (only if it is actually FreeFlow)
     appimage = os.environ.get("APPIMAGE")
-    if appimage and os.path.exists(appimage):
+    if appimage and os.path.exists(appimage) and "freeflow" in os.path.basename(appimage).lower():
         return f'"{appimage}" {flag_str}'
 
     # Check if running as PyInstaller / frozen binary
@@ -69,7 +69,7 @@ def ensure_desktop_launcher(target_dir: Optional[Path] = None) -> Optional[Path]
         icon_path = Path(__file__).resolve().parent.parent / "assets" / "icon.png"
 
         appimage = os.environ.get("APPIMAGE")
-        if appimage and os.path.exists(appimage):
+        if appimage and os.path.exists(appimage) and "freeflow" in os.path.basename(appimage).lower():
             exec_cmd = f'"{appimage}"'
         elif getattr(sys, "frozen", False):
             exec_cmd = f'"{sys.executable}"'

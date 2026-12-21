@@ -16,6 +16,15 @@ from core.platform import is_linux, is_macos, is_windows
 
 logger = logging.getLogger("FreeFlow.Injector")
 
+# Wait before restoring the previous clipboard after a paste. On Wayland the
+# dictated text stays on the clipboard so stale text can never be pasted.
+CLIPBOARD_RESTORE_DELAY_SECONDS = 1.5
+
+
+def should_restore_clipboard(restore_setting: bool, wayland: bool) -> bool:
+    """Return True only when restoring the old clipboard is safe."""
+    return bool(restore_setting) and not wayland
+
 
 def is_wayland_session() -> bool:
     """Detect if current session is running under Linux Wayland."""
@@ -223,6 +232,18 @@ class TextInjector:
         if not text:
             return False
 
+        # On Wayland, use the native Wayland clipboard first (X11 tools only reach XWayland)
+        if is_linux() and is_wayland_session() and shutil.which("wl-copy"):
+            try:
+                subprocess.run(
+                    ["wl-copy"], input=text.encode("utf-8"), check=True, timeout=2.0,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+                logger.info("Copied text to clipboard via wl-copy.")
+                return True
+            except Exception:
+                pass
+
         try:
             import pyperclip
             pyperclip.copy(text)
@@ -235,7 +256,10 @@ class TextInjector:
         if is_linux():
             if shutil.which("wl-copy"):
                 try:
-                    subprocess.run(["wl-copy"], input=text.encode("utf-8"), check=True, timeout=2.0)
+                    subprocess.run(
+                        ["wl-copy"], input=text.encode("utf-8"), check=True, timeout=2.0,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                    )
                     logger.info("Copied text to clipboard via wl-copy.")
                     return True
                 except Exception:
@@ -331,6 +355,10 @@ class TextInjector:
         logger.info(f"Injecting {len(text)} characters on Linux (Wayland={is_wayland}).")
 
         if is_wayland:
+            # KDE KWin supports neither wtype's virtual-keyboard protocol nor xdotool
+            # for native Wayland apps. A /dev/uinput virtual keyboard works everywhere.
+            if self._inject_uinput_linux(text):
+                return True
             if self._inject_wayland(text):
                 return True
             logger.info("Wayland injection unsuccessful, falling back to X11 tools...")
@@ -341,6 +369,8 @@ class TextInjector:
                 return True
             logger.info("X11 injection unsuccessful, attempting Wayland tools fallback...")
             if self._inject_wayland(text):
+                return True
+            if self._inject_uinput_linux(text):
                 return True
 
         # Last-resort fallback for Linux: pynput controller simulation
@@ -402,9 +432,9 @@ class TextInjector:
                         pass
 
                 if ctrl_v_sent:
-                    logger.info("Injected text successfully via Windows clipboard + Ctrl+V.")
+                    logger.info("Sent text via Windows clipboard + Ctrl+V.")
                     if self.restore_clipboard:
-                        time.sleep(0.2)
+                        time.sleep(CLIPBOARD_RESTORE_DELAY_SECONDS)
                         try:
                             pyperclip.copy(saved_clipboard if saved_clipboard is not None else "")
                         except Exception as e:
@@ -480,9 +510,9 @@ class TextInjector:
                         pass
 
                 if cmd_v_sent:
-                    logger.info("Injected text successfully via macOS clipboard + Cmd+V.")
+                    logger.info("Sent text via macOS clipboard + Cmd+V.")
                     if self.restore_clipboard:
-                        time.sleep(0.2)
+                        time.sleep(CLIPBOARD_RESTORE_DELAY_SECONDS)
                         try:
                             if has_pbcopy:
                                 proc2 = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE)
@@ -510,26 +540,15 @@ class TextInjector:
 
         # Strategy 1: Clipboard + simulated paste (fastest and handles unicode/newlines best)
         if self.use_clipboard and has_wl_copy and has_wtype:
-            saved_clipboard: Optional[bytes] = None
-            if self.restore_clipboard and shutil.which("wl-paste"):
-                try:
-                    res = subprocess.run(
-                        ["wl-paste", "--no-newline"],
-                        capture_output=True,
-                        timeout=1.0
-                    )
-                    if res.returncode == 0:
-                        saved_clipboard = res.stdout
-                except Exception as e:
-                    logger.debug(f"Could not backup Wayland clipboard: {e}")
-
             try:
                 # Copy text to Wayland clipboard
                 subprocess.run(
                     ["wl-copy"],
                     input=text.encode("utf-8"),
                     check=True,
-                    timeout=2.0
+                    timeout=2.0,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL
                 )
                 time.sleep(0.06)
 
@@ -539,20 +558,10 @@ class TextInjector:
                     check=True,
                     timeout=2.0
                 )
-                logger.info("Injected text successfully via Wayland wl-copy + wtype Ctrl+V.")
+                logger.info("Sent text via Wayland wl-copy + wtype Ctrl+V.")
 
-                # Restore previous clipboard if requested
-                if self.restore_clipboard:
-                    time.sleep(0.2)
-                    try:
-                        subprocess.run(
-                            ["wl-copy"],
-                            input=saved_clipboard if saved_clipboard else b"",
-                            timeout=1.5
-                        )
-                    except Exception as e:
-                        logger.debug(f"Failed to restore Wayland clipboard: {e}")
-
+                # On Wayland keep the dictated text on the clipboard so stale
+                # text is never pasted as a fallback.
                 return True
             except Exception as e:
                 logger.warning(f"Wayland clipboard injection failed: {e}. Trying wtype direct typing...")
@@ -566,7 +575,7 @@ class TextInjector:
                     check=True,
                     timeout=5.0
                 )
-                logger.info("Injected text successfully via wtype direct typing.")
+                logger.info("Sent text via wtype direct typing.")
                 return True
             except Exception as e:
                 logger.warning(f"wtype direct typing failed: {e}")
@@ -635,11 +644,11 @@ class TextInjector:
                     check=True,
                     timeout=2.0
                 )
-                logger.info("Injected text successfully via X11 clipboard + xdotool Ctrl+V.")
+                logger.info("Sent text via X11 clipboard + xdotool Ctrl+V.")
 
                 # Restore previous clipboard
                 if self.restore_clipboard:
-                    time.sleep(0.2)
+                    time.sleep(CLIPBOARD_RESTORE_DELAY_SECONDS)
                     try:
                         restore_data = saved_clipboard if saved_clipboard else b""
                         if has_xclip:
@@ -654,8 +663,12 @@ class TextInjector:
                                 stdin=subprocess.PIPE
                             )
                             p2.communicate(input=restore_data, timeout=1.5)
-                        elif pyperclip is not None:
-                            pyperclip.copy(restore_data.decode("utf-8", errors="ignore"))
+                        else:
+                            try:
+                                import pyperclip as _pyperclip
+                                _pyperclip.copy(restore_data.decode("utf-8", errors="ignore"))
+                            except Exception:
+                                pass
                     except Exception as e:
                         logger.debug(f"Failed to restore X11 clipboard: {e}")
 
@@ -671,12 +684,178 @@ class TextInjector:
                     check=True,
                     timeout=10.0
                 )
-                logger.info("Injected text successfully via xdotool type.")
+                logger.info("Sent text via xdotool type.")
                 return True
             except Exception as e:
                 logger.warning(f"xdotool type failed: {e}")
 
         return False
+
+    # Character -> (evdev keycode name, needs_shift) for direct uinput typing
+    _UINPUT_CHAR_MAP = {
+        "a": ("KEY_A", False), "b": ("KEY_B", False), "c": ("KEY_C", False),
+        "d": ("KEY_D", False), "e": ("KEY_E", False), "f": ("KEY_F", False),
+        "g": ("KEY_G", False), "h": ("KEY_H", False), "i": ("KEY_I", False),
+        "j": ("KEY_J", False), "k": ("KEY_K", False), "l": ("KEY_L", False),
+        "m": ("KEY_M", False), "n": ("KEY_N", False), "o": ("KEY_O", False),
+        "p": ("KEY_P", False), "q": ("KEY_Q", False), "r": ("KEY_R", False),
+        "s": ("KEY_S", False), "t": ("KEY_T", False), "u": ("KEY_U", False),
+        "v": ("KEY_V", False), "w": ("KEY_W", False), "x": ("KEY_X", False),
+        "y": ("KEY_Y", False), "z": ("KEY_Z", False),
+        "1": ("KEY_1", False), "2": ("KEY_2", False), "3": ("KEY_3", False),
+        "4": ("KEY_4", False), "5": ("KEY_5", False), "6": ("KEY_6", False),
+        "7": ("KEY_7", False), "8": ("KEY_8", False), "9": ("KEY_9", False),
+        "0": ("KEY_0", False), " ": ("KEY_SPACE", False), "\n": ("KEY_ENTER", False),
+        "\t": ("KEY_TAB", False), ".": ("KEY_DOT", False), ",": ("KEY_COMMA", False),
+        "?": ("KEY_SLASH", True), "!": ("KEY_1", True), ":": ("KEY_SEMICOLON", True),
+        ";": ("KEY_SEMICOLON", False), "'": ("KEY_APOSTROPHE", False),
+        '"': ("KEY_APOSTROPHE", True), "-": ("KEY_MINUS", False),
+        "_": ("KEY_MINUS", True), "/": ("KEY_SLASH", False),
+        "(": ("KEY_9", True), ")": ("KEY_0", True), "@": ("KEY_2", True),
+    }
+
+    def _inject_uinput_linux(self, text: str) -> bool:
+        """Inject text on Linux via a /dev/uinput virtual keyboard.
+
+        Pastes from the clipboard with Ctrl+V when a clipboard tool is available
+        (handles any Unicode text), and falls back to direct key typing.
+        """
+        if not is_linux():
+            return False
+        try:
+            from evdev import UInput, ecodes as e
+        except ImportError:
+            return False
+        if not os.access("/dev/uinput", os.W_OK):
+            logger.debug("No write access to /dev/uinput; skipping uinput injection.")
+            return False
+
+        wayland_session = is_wayland_session()
+        restore_clipboard = should_restore_clipboard(self.restore_clipboard, wayland_session)
+        has_wl_copy = wayland_session and shutil.which("wl-copy") is not None
+        has_xclip = shutil.which("xclip") is not None
+
+        # Backup current clipboard (only where restoring it is safe)
+        saved_clipboard: Optional[bytes] = None
+        if restore_clipboard and self.use_clipboard:
+            try:
+                if has_wl_copy and shutil.which("wl-paste"):
+                    res = subprocess.run(
+                        ["wl-paste", "--no-newline"],
+                        capture_output=True, timeout=1.0
+                    )
+                    if res.returncode == 0:
+                        saved_clipboard = res.stdout
+                elif has_xclip:
+                    res = subprocess.run(
+                        ["xclip", "-selection", "clipboard", "-o"],
+                        capture_output=True, timeout=1.0
+                    )
+                    if res.returncode == 0:
+                        saved_clipboard = res.stdout
+            except Exception as exc:
+                logger.debug(f"Could not backup clipboard before uinput injection: {exc}")
+
+        # Place text on the clipboard
+        pasted = False
+        if self.use_clipboard:
+            if has_wl_copy:
+                try:
+                    subprocess.run(
+                        ["wl-copy"], input=text.encode("utf-8"),
+                        check=True, timeout=2.0,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                    )
+                    pasted = True
+                except Exception as exc:
+                    logger.debug(f"wl-copy failed: {exc}")
+            if not pasted and has_xclip:
+                try:
+                    proc = subprocess.Popen(
+                        ["xclip", "-selection", "clipboard"], stdin=subprocess.PIPE
+                    )
+                    proc.communicate(input=text.encode("utf-8"), timeout=2.0)
+                    pasted = True
+                except Exception as exc:
+                    logger.debug(f"xclip copy failed: {exc}")
+
+        ui = None
+        try:
+            key_names = {
+                "KEY_V", "KEY_LEFTCTRL", "KEY_LEFTSHIFT", "KEY_SPACE",
+                "KEY_ENTER", "KEY_TAB",
+            }
+            if not pasted:
+                for key_name, _shift in self._UINPUT_CHAR_MAP.values():
+                    key_names.add(key_name)
+            key_codes = [getattr(e, name) for name in key_names if hasattr(e, name)]
+
+            ui = UInput({e.EV_KEY: key_codes}, name="FreeFlow Virtual Keyboard")
+            time.sleep(0.12)
+
+            def tap(code: int, shift: bool = False):
+                if shift:
+                    ui.write(e.EV_KEY, e.KEY_LEFTSHIFT, 1)
+                    ui.syn()
+                ui.write(e.EV_KEY, code, 1)
+                ui.syn()
+                time.sleep(0.006)
+                ui.write(e.EV_KEY, code, 0)
+                ui.syn()
+                time.sleep(0.006)
+                if shift:
+                    ui.write(e.EV_KEY, e.KEY_LEFTSHIFT, 0)
+                    ui.syn()
+
+            if pasted:
+                # Ctrl+V
+                ui.write(e.EV_KEY, e.KEY_LEFTCTRL, 1)
+                ui.syn()
+                time.sleep(0.01)
+                tap(e.KEY_V)
+                ui.write(e.EV_KEY, e.KEY_LEFTCTRL, 0)
+                ui.syn()
+                logger.info("Sent Ctrl+V via clipboard + uinput. Delivery is not verified.")
+            else:
+                for ch in text:
+                    lower = ch.lower()
+                    entry = self._UINPUT_CHAR_MAP.get(lower)
+                    if entry is None:
+                        logger.warning(f"uinput typing: unsupported character {ch!r}")
+                        continue
+                    key_name, needs_shift = entry
+                    key_code = getattr(e, key_name, None)
+                    if key_code is None:
+                        continue
+                    tap(key_code, shift=needs_shift or ch.isupper())
+                logger.info("Sent typed text via uinput. Delivery is not verified.")
+
+            if pasted and restore_clipboard:
+                time.sleep(CLIPBOARD_RESTORE_DELAY_SECONDS)
+                try:
+                    if has_wl_copy:
+                        subprocess.run(
+                            ["wl-copy"], input=saved_clipboard if saved_clipboard else b"",
+                            timeout=1.5,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                        )
+                    elif has_xclip:
+                        proc = subprocess.Popen(
+                            ["xclip", "-selection", "clipboard"], stdin=subprocess.PIPE
+                        )
+                        proc.communicate(input=saved_clipboard if saved_clipboard else b"", timeout=1.5)
+                except Exception as exc:
+                    logger.debug(f"Failed to restore clipboard after uinput injection: {exc}")
+            return True
+        except Exception as exc:
+            logger.warning(f"uinput injection failed: {exc}")
+            return False
+        finally:
+            if ui is not None:
+                try:
+                    ui.close()
+                except Exception:
+                    pass
 
     def _inject_pynput_fallback(self, text: str) -> bool:
         """Fallback simulated keystroke typing via pynput."""
@@ -684,7 +863,7 @@ class TextInjector:
             from pynput.keyboard import Controller
             keyboard = Controller()
             keyboard.type(text)
-            logger.info("Injected text successfully via pynput keyboard controller.")
+            logger.info("Sent text via pynput keyboard controller.")
             return True
         except Exception as e:
             logger.error(f"All text injection strategies failed: {e}")
