@@ -47,6 +47,7 @@ except ImportError:
 from core.autostart import ensure_desktop_launcher
 from core.config import AppConfig
 from core.groq_client import GroqWorker
+from core.transcriber import Transcriber, TranscriptionError, create_transcriber
 from core.history import HistoryManager
 from core.hotkey import HotkeyListener
 from core.injector import TextInjector
@@ -130,6 +131,7 @@ class FreeFlowApplication(QObject):
         self.tray = SystemTrayController(self.config)
         self.main_window = MainWindow(self.config, self.history)
         self._current_groq_worker: Optional[GroqWorker] = None
+        self._transcriber: Optional[Transcriber] = None
 
         # 6. Wire Signals
         self._connect_signals()
@@ -245,7 +247,7 @@ class FreeFlowApplication(QObject):
         """Triggered when hotkey or Voice Orb is toggled on."""
         logger.info("Event: on_start_recording triggered.")
 
-        if not self.config.groq_api_key:
+        if self.config.engine != "local" and not self.config.groq_api_key:
             self.tray.notify_error("Groq API key not configured. Please open Preferences.")
             self.open_settings()
             return
@@ -296,7 +298,37 @@ class FreeFlowApplication(QObject):
         self.main_window.set_app_state("transcribing")
 
         # Spawn background transcription worker
-        self._current_groq_worker = GroqWorker(self.config, audio_file_path)
+        self._start_transcription(audio_file_path, duration)
+
+    def _get_transcriber(self) -> Transcriber:
+        """Return the cached transcriber for the active engine, creating it on demand."""
+        if self._transcriber is None:
+            self._transcriber = create_transcriber(self.config)
+        return self._transcriber
+
+    def _reset_transcriber(self):
+        """Release the cached transcriber (for example after an engine change)."""
+        if self._transcriber is not None:
+            try:
+                self._transcriber.close()
+            except Exception:
+                pass
+            self._transcriber = None
+
+    def _start_transcription(self, audio_path: str, duration: float):
+        """Create the configured transcriber and start a background transcription job."""
+        try:
+            transcriber = self._get_transcriber()
+        except TranscriptionError as e:
+            logger.error(f"Transcriber initialization failed ({e.kind}): {e}")
+            self._on_groq_error(str(e))
+            return
+        except Exception as e:
+            logger.error(f"Transcriber initialization failed: {e}")
+            self._on_groq_error(str(e))
+            return
+
+        self._current_groq_worker = GroqWorker(self.config, audio_path, transcriber=transcriber)
         self._current_groq_worker.status_changed.connect(self._on_groq_status_changed)
         self._current_groq_worker.completed.connect(lambda text: self._on_transcription_completed(text, duration))
         self._current_groq_worker.error.connect(self._on_groq_error)
@@ -381,13 +413,7 @@ class FreeFlowApplication(QObject):
         self.main_window.set_app_state("transcribing")
 
         # Spawn background transcription worker with saved audio file
-        self._current_groq_worker = GroqWorker(self.config, self._recovery_audio_path)
-        self._current_groq_worker.status_changed.connect(self._on_groq_status_changed)
-        self._current_groq_worker.completed.connect(
-            lambda text: self._on_transcription_completed(text, self._recovery_audio_duration)
-        )
-        self._current_groq_worker.error.connect(self._on_groq_error)
-        self._current_groq_worker.start()
+        self._start_transcription(self._recovery_audio_path, self._recovery_audio_duration)
 
     def _set_recovery_state(self, available: bool, duration: float = 0.0):
         """Update UI affordances across Tray, MainWindow, and HUD when recovery audio state changes."""
@@ -442,6 +468,7 @@ class FreeFlowApplication(QObject):
     def on_settings_changed(self, new_config: AppConfig):
         """Update runtime components when preferences change."""
         self.config = new_config
+        self._reset_transcriber()
         self.recorder.sample_rate = self.config.sample_rate
         self.recorder.set_device(self.config.audio_device)
         self.injector.inject_delay = self.config.inject_delay
@@ -510,6 +537,7 @@ class FreeFlowApplication(QObject):
     def quit(self):
         """Clean application shutdown."""
         logger.info("Quitting FreeFlow...")
+        self._reset_transcriber()
         self.guard.cleanup()
         self.hotkey_listener.stop()
         if self.recorder.is_recording:
