@@ -18,6 +18,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
+from core import cuda_support
+from core.platform import get_cache_dir, get_display_name as get_display_platform_name, is_linux, is_macos, is_windows
+
+
+def is_linux_platform() -> bool:
+    return is_linux()
+
 logger = logging.getLogger("FreeFlow.Models")
 
 # ---------------------------------------------------------------------------
@@ -179,12 +186,13 @@ def list_models():
 # Model storage
 # ---------------------------------------------------------------------------
 def models_dir(create: bool = True) -> Path:
+    """Folder where downloaded models live (per-platform cache folder).
+
+    Linux: ~/.cache/freeflow/models (or $XDG_CACHE_HOME/freeflow/models).
+    Windows: %LOCALAPPDATA%/FreeFlow/cache/models.
+    macOS: ~/Library/Caches/FreeFlow/models.
     """
-    Folder where downloaded models live:
-    $XDG_CACHE_HOME/freeflow/models (or ~/.cache/freeflow/models).
-    """
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    path = Path(base) / "freeflow" / "models"
+    path = get_cache_dir() / "models"
     if create:
         try:
             path.mkdir(parents=True, exist_ok=True)
@@ -236,6 +244,11 @@ class HardwareInfo:
     cuda_available: bool = False
     cuda_vram_gb: float = 0.0
     reason: str = ""
+    gpu_name: str = ""
+    gpu_present: bool = False
+    cuda_free_vram_gb: float = 0.0
+    cuda_compute_capability: str = ""
+    cuda_compute_type: str = ""
 
 
 # Short alias for callers.
@@ -258,6 +271,39 @@ def _total_ram_gb() -> float:
                     return round(kb / (1024 * 1024), 1)
     except Exception:
         pass
+    if is_windows():
+        try:
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            status = _MEMORYSTATUSEX()
+            status.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return round(status.ullTotalPhys / (1024 ** 3), 1)
+        except Exception:
+            pass
+    if is_macos():
+        try:
+            out = subprocess.run(
+                ["sysctl", "-n", "hw.memsize"],
+                capture_output=True, text=True, timeout=2,
+            )
+            if out.returncode == 0 and out.stdout.strip():
+                return round(int(out.stdout.strip()) / (1024 ** 3), 1)
+        except Exception:
+            pass
     try:
         page = os.sysconf("SC_PAGE_SIZE")
         pages = os.sysconf("SC_PHYS_PAGES")
@@ -290,30 +336,78 @@ def _nvidia_vram_gb() -> float:
 
 def _default_cuda_probe() -> Tuple[bool, str]:
     """
-    Try to load the tiny model on device='cuda'. Any failure (AMD/Intel GPU,
-    missing cuDNN/CUDA, driver error, exception) means CPU only.
+    Detect a usable CUDA GPU with nvidia-smi, the CTranslate2 build arch
+    list and a real CTranslate2 CUDA load test. Report the real reason when
+    CUDA cannot be used (missing libraries, unsupported Maxwell GPU, etc.).
     """
+    if is_macos():
+        return False, "macOS has no NVIDIA CUDA support, using CPU"
+
+    gpu = cuda_support.query_nvidia_gpu()
     try:
-        import faster_whisper  # noqa: F401
+        cuda_support.configure_cuda_libraries()
     except Exception:
-        return False, CPU_ONLY_REASON
-    try:
-        import ctranslate2
-        if ctranslate2.get_cuda_device_count() <= 0:
-            return False, CPU_ONLY_REASON
-    except Exception:
+        pass
+
+    if gpu is None:
         return False, CPU_ONLY_REASON
 
-    tmp = tempfile.mkdtemp(prefix="ff-cuda-probe-")
-    try:
-        from faster_whisper import WhisperModel
-        WhisperModel("tiny", device="cuda", compute_type="float16", download_root=tmp)
-        return True, "Working CUDA GPU verified"
-    except Exception as exc:
-        logger.info("CUDA probe failed, using CPU: %s", exc)
-        return False, CPU_ONLY_REASON
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    if cuda_support.needs_maxwell_runtime(gpu):
+        cap = gpu.compute_capability or "5.2"
+        if not cuda_support.maxwell_runtime_supported_platform():
+            where = "Linux x86_64" if is_linux_platform() else get_display_platform_name()
+            return False, (
+                f"NVIDIA {gpu.name} has compute capability {cap} (Maxwell). "
+                f"The Maxwell GPU speech engine is only available on Linux x86_64, not on {where}. Using CPU"
+            )
+        if not cuda_support.maxwell_runtime_installed():
+            return False, (
+                f"NVIDIA {gpu.name} has compute capability {cap} (Maxwell). "
+                f"The GPU speech engine is not installed yet. Using CPU"
+            )
+        probe_ok, probe = cuda_support.run_maxwell_worker_probe()
+        if not probe_ok or not probe.get("ok"):
+            detail = str(probe.get("error") or "GPU check failed")
+            return False, (
+                f"NVIDIA {gpu.name} found, but the GPU speech engine check failed: {detail}. Using CPU"
+            )
+        return True, (
+            f"Working CUDA GPU verified ({gpu.name}, {gpu.total_vram_gb:g} GB VRAM, Maxwell)"
+        )
+
+    ok, status, _types = cuda_support.ctranslate2_cuda_info()
+    if not ok and status == "engine_not_installed":
+        return False, (
+            f"NVIDIA {gpu.name} found, but the offline speech engine is not installed yet. Using CPU"
+        )
+
+    arch_ok = cuda_support.ctranslate2_supports_arch(gpu.compute_capability)
+    if arch_ok is False:
+        cap = gpu.compute_capability or "unknown"
+        return False, (
+            f"NVIDIA {gpu.name} has compute capability {cap}, which this CTranslate2 build "
+            f"does not support (it needs 5.3 or newer). Using CPU"
+        )
+
+    if not cuda_support.cuda_libraries_ready():
+        return False, (
+            f"NVIDIA {gpu.name} found, but CUDA libraries (cuBLAS and cuDNN) are missing. Using CPU"
+        )
+
+    if not ok:
+        if status == "no_device":
+            return False, f"NVIDIA {gpu.name} found, but the CUDA driver reported no usable device. Using CPU"
+        if status.startswith("driver_error:"):
+            detail = status.split(":", 1)[1]
+            return False, f"NVIDIA {gpu.name} found, but the CUDA driver failed: {detail}. Using CPU"
+        return False, f"NVIDIA {gpu.name} found, but CUDA could not be started ({status}). Using CPU"
+
+    runtime_ok, runtime_status = cuda_support.cuda_runtime_check()
+    if not runtime_ok:
+        detail = runtime_status.split(":", 1)[-1]
+        return False, f"NVIDIA {gpu.name} found, but the CUDA check failed: {detail}. Using CPU"
+
+    return True, f"Working CUDA GPU verified ({gpu.name}, {gpu.total_vram_gb:g} GB VRAM)"
 
 
 def _run_cuda_probe(probe: Callable[[], object], timeout_s: float) -> Tuple[bool, str]:
@@ -356,12 +450,19 @@ def detect_hardware(
     cpu_cores = os.cpu_count() or 1
     total_ram = _total_ram_gb()
     timeout = CUDA_PROBE_TIMEOUT_S if timeout_s is None else float(timeout_s)
+    try:
+        gpu = cuda_support.query_nvidia_gpu()
+    except Exception:
+        gpu = None
     probe = cuda_probe or _default_cuda_probe
     try:
         cuda_ok, reason = _run_cuda_probe(probe, timeout)
     except Exception:
         cuda_ok, reason = False, CPU_ONLY_REASON
     reason = (reason or ("" if cuda_ok else CPU_ONLY_REASON)).strip().rstrip(".")
+    gpu_name = gpu.name if gpu is not None else ""
+    gpu_present = gpu is not None
+    compute_cap = gpu.compute_capability if gpu is not None else ""
     if not cuda_ok:
         return HardwareInfo(
             cpu_cores=cpu_cores,
@@ -369,17 +470,31 @@ def detect_hardware(
             cuda_available=False,
             cuda_vram_gb=0.0,
             reason=reason or CPU_ONLY_REASON,
+            gpu_name=gpu_name,
+            gpu_present=gpu_present,
+            cuda_free_vram_gb=0.0,
+            cuda_compute_capability=compute_cap,
         )
-    vram = _nvidia_vram_gb()
-    reason = reason or "Working CUDA GPU verified"
-    if vram > 0:
-        reason = f"Working CUDA GPU verified ({vram:g} GB VRAM)"
+    vram = gpu.total_vram_gb if gpu is not None and gpu.total_vram_gb > 0 else _nvidia_vram_gb()
+    free_vram = gpu.free_vram_gb if gpu is not None else 0.0
+    compute_type = ""
+    if gpu is not None and cuda_support.needs_maxwell_runtime(gpu):
+        compute_type = "float32"
+    if not reason or reason == "Working CUDA GPU verified":
+        reason = "Working CUDA GPU verified"
+    if vram > 0 and "GB VRAM" not in reason:
+        reason = f"{reason} ({vram:g} GB VRAM)"
     return HardwareInfo(
         cpu_cores=cpu_cores,
         total_ram_gb=total_ram,
         cuda_available=True,
         cuda_vram_gb=vram,
         reason=reason,
+        gpu_name=gpu_name,
+        gpu_present=gpu_present,
+        cuda_free_vram_gb=free_vram,
+        cuda_compute_capability=compute_cap,
+        cuda_compute_type=compute_type,
     )
 
 
@@ -438,23 +553,35 @@ def recommend_model(
     cpu = max(1, int(hardware.cpu_cores or 1))
     ram = float(hardware.total_ram_gb or 0.0)
     vram = float(hardware.cuda_vram_gb or 0.0)
-    gpu_ok = bool(hardware.cuda_available) and vram >= GPU_DEFAULT_MIN_VRAM_GB
+    free_vram = float(getattr(hardware, "cuda_free_vram_gb", 0.0) or 0.0)
+    usable_vram = min(vram, free_vram) if vram > 0 and free_vram > 0 else vram
+    gpu_ok = bool(hardware.cuda_available) and usable_vram >= GPU_DEFAULT_MIN_VRAM_GB
     hw_text = f"{cpu}-core CPU, {ram:g} GB RAM"
     english = _is_english(language) and _is_native_style(output_style)
     upgrade: Optional[str] = None
     reason = ""
 
     if gpu_ok:
-        gpu_text = f"NVIDIA GPU with {vram:g} GB VRAM"
-        model = "large-v3-turbo"
+        gpu_name = str(getattr(hardware, "gpu_name", "") or "").strip()
+        gpu_text = f"NVIDIA {gpu_name} GPU with {vram:g} GB VRAM" if gpu_name else f"NVIDIA GPU with {vram:g} GB VRAM"
+        # Large models use about 1.5 to 3 GB; keep headroom from the smaller
+        # of total and currently free GPU memory.
+        if usable_vram >= 6.0:
+            model = "large-v3-turbo"
+        else:
+            model = "medium"
         reason = f"Recommended for your {gpu_text}."
-        if vram >= GPU_UPGRADE_MIN_VRAM_GB:
+        # Maxwell runs CUDA in 32-bit float, so models use more VRAM. Do not
+        # suggest the larger model there unless there is a lot of headroom.
+        float32_gpu = str(getattr(hardware, "cuda_compute_type", "") or "") == "float32"
+        if vram >= GPU_UPGRADE_MIN_VRAM_GB and (not float32_gpu or vram >= 12.0):
             upgrade = "large-v3"
             reason += " large-v3 is an optional upgrade."
         if not english:
             reason = _language_note(language, output_style) + " " + reason
         return Recommendation(model_name=model, reason=reason, upgrade=upgrade)
 
+    gpu_unusable = bool(getattr(hardware, "gpu_present", False)) and not hardware.cuda_available
     if not english:
         # Language wins: need a multilingual model of small or larger.
         model = "small"
@@ -477,6 +604,13 @@ def recommend_model(
         elif cpu < CPU_WEAK_MAX_CORES or ram < CPU_WEAK_MAX_RAM_GB:
             model = _variant("base", True)
             reason = f"Recommended for your {hw_text}."
+        elif gpu_unusable:
+            # GPU exists but cannot run this engine; pick the faster CPU model.
+            model = _variant("base", True)
+            reason = (
+                f"Recommended for your {hw_text}. "
+                f"The NVIDIA GPU cannot be used, so a faster CPU model was picked."
+            )
         else:
             model = _variant("small", True)
             reason = f"Recommended for your {hw_text}."
@@ -484,9 +618,9 @@ def recommend_model(
     if not hardware.cuda_available:
         prefix = (hardware.reason or CPU_ONLY_REASON).strip().rstrip(".")
         reason = f"{prefix}. {reason}"
-    elif vram < GPU_DEFAULT_MIN_VRAM_GB:
+    elif usable_vram < GPU_DEFAULT_MIN_VRAM_GB:
         reason = (
-            f"CUDA GPU has {vram:g} GB VRAM "
+            f"CUDA GPU has {usable_vram:g} GB usable VRAM "
             f"(under {GPU_DEFAULT_MIN_VRAM_GB:g} GB), using CPU. {reason}"
         )
     return Recommendation(model_name=model, reason=reason, upgrade=upgrade)

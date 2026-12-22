@@ -37,6 +37,12 @@ from core.theme import (
     RADIUS_MD, PROGRESS_HEIGHT
 )
 from ui.shortcut_recorder import ShortcutRecorderWidget
+from core.engine_installer import (
+    STATE_ERROR as ENGINE_STATE_ERROR,
+    STATE_INSTALLED as ENGINE_STATE_INSTALLED,
+    STATE_INSTALLING as ENGINE_STATE_INSTALLING,
+)
+from ui.engine_install import get_install_controller, restart_application
 from ui.engine_ui import (
     NOT_DOWNLOADED, DOWNLOADING, READY, ERROR, CANCELLED, VALID_STATES,
     normalize_state, normalize_model, load_catalog, models_dir, get_recommendation,
@@ -381,6 +387,12 @@ class SettingsDialog(QDialog):
             parent=self,
         )
         layout.addWidget(self.models_section)
+        try:
+            self.engine_section.recommendation_changed.connect(
+                lambda rec: self.models_section.set_recommended(rec.get("id", ""))
+            )
+        except Exception:
+            pass
 
         layout.addStretch()
         scroll.setWidget(container)
@@ -697,6 +709,74 @@ def _repolish(widget):
     widget.update()
 
 
+class EngineInstallStatusBar(QWidget):
+    """Shows the automatic speech engine install state with retry and restart."""
+
+    def __init__(self, controller=None, parent=None):
+        super().__init__(parent)
+        self.controller = controller if controller is not None else get_install_controller()
+        self._state = ""
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(SPACE_SM)
+
+        self.lbl_status = QLabel("")
+        self.lbl_status.setObjectName("HelperText")
+        self.lbl_status.setWordWrap(True)
+        row.addWidget(self.lbl_status, 1)
+
+        self.btn_retry = QPushButton("Try again")
+        self.btn_retry.setObjectName("GhostAction")
+        self.btn_retry.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_retry.clicked.connect(self._on_retry)
+        row.addWidget(self.btn_retry)
+
+        self.btn_restart = QPushButton("Restart FreeFlow")
+        self.btn_restart.setObjectName("GhostAction")
+        self.btn_restart.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_restart.clicked.connect(self._on_restart)
+        row.addWidget(self.btn_restart)
+
+        signal = getattr(self.controller, "state_changed", None) if self.controller is not None else None
+        if signal is not None:
+            try:
+                signal.connect(self.apply_state)
+            except Exception:
+                pass
+        self.refresh()
+
+    def refresh(self):
+        try:
+            state, message, needs_restart = self.controller.current_state()
+        except Exception:
+            state, message, needs_restart = "not_installed", "", False
+        self.apply_state(state, message, needs_restart)
+
+    def apply_state(self, state: str, message: str, needs_restart: bool = False):
+        self._state = str(state or "")
+        self.lbl_status.setText(str(message or ""))
+        is_error = self._state == ENGINE_STATE_ERROR
+        self.btn_retry.setVisible(is_error)
+        self.btn_restart.setVisible(bool(needs_restart))
+        if self._state == ENGINE_STATE_INSTALLED:
+            color = ACCENT_GREEN
+        elif is_error:
+            color = ACCENT_RED
+        else:
+            color = TEXT_SECONDARY
+        self.lbl_status.setStyleSheet(f"color: {color}; font-size: 12px;")
+
+    def _on_retry(self):
+        try:
+            self.controller.retry()
+        except Exception:
+            pass
+
+    def _on_restart(self):
+        restart_application()
+
+
 class ModelRow(QFrame):
     """One model row: name, size, recommended badge, status, progress and one action button."""
 
@@ -866,7 +946,7 @@ class ModelManagerWidget(QWidget):
     selection_changed = pyqtSignal(str)
     changed = pyqtSignal()
 
-    def __init__(self, config, catalog=None, backend=None, recommended_id=None, parent=None):
+    def __init__(self, config, catalog=None, backend=None, recommended_id=None, parent=None, install_controller=None):
         super().__init__(parent)
         self.config = config
         raw_catalog = catalog if catalog is not None else load_catalog()
@@ -876,6 +956,15 @@ class ModelManagerWidget(QWidget):
             normalized = [normalize_model(item) for item in load_catalog()]
         self.catalog = normalized
         self.backend = backend if backend is not None else CoreDownloadBackend()
+        self.install_controller = (
+            install_controller if install_controller is not None else get_install_controller()
+        )
+        signal = getattr(self.install_controller, "state_changed", None) if self.install_controller is not None else None
+        if signal is not None:
+            try:
+                signal.connect(self._on_install_state_changed)
+            except Exception:
+                pass
         self.recommended_id = str(recommended_id or "")
         self._optimistic = {}
 
@@ -975,6 +1064,35 @@ class ModelManagerWidget(QWidget):
         except Exception:
             pass
 
+    def _engine_ready(self) -> bool:
+        if self.install_controller is None:
+            return True
+        try:
+            state, _message, needs_restart = self.install_controller.current_state()
+            return state == ENGINE_STATE_INSTALLED and not needs_restart
+        except Exception:
+            return True
+
+    def _on_install_state_changed(self, state: str, message: str, needs_restart: bool):
+        if state == ENGINE_STATE_ERROR:
+            self._set_notice(message or "Could not install the speech engine. Try again.")
+        elif state == ENGINE_STATE_INSTALLED and not needs_restart:
+            if self.lbl_notice.text().startswith("Installing speech engine"):
+                self._set_notice("")
+
+    def _start_download(self, model_id: str, row):
+        if row is None:
+            return
+        self._set_notice("")
+        try:
+            self.backend.download(model_id)
+        except Exception as exc:
+            row.set_state(ERROR, progress=0, error=str(exc).strip() or "Could not start the download.")
+            return
+        self._optimistic[model_id] = DOWNLOADING
+        row.set_state(DOWNLOADING, progress=0, error="")
+        self._update_timer()
+
     def _on_row_action(self, model_id: str, action: str):
         row = self.rows.get(model_id)
         if row is None:
@@ -985,13 +1103,19 @@ class ModelManagerWidget(QWidget):
             if not getattr(self.backend, "available", True):
                 row.set_state(ERROR, progress=0, error="Download is not available.")
                 return
-            try:
-                self.backend.download(model_id)
-            except Exception as exc:
-                row.set_state(ERROR, progress=0, error=str(exc).strip() or "Could not start the download.")
+            if not self._engine_ready():
+                self._set_notice("Installing speech engine. The download starts when it is ready.")
+                try:
+                    self.install_controller.ensure_installed(
+                        then=lambda mid=model_id: self._start_download(mid, self.rows.get(mid))
+                    )
+                except Exception as exc:
+                    row.set_state(
+                        ERROR, progress=0,
+                        error=str(exc).strip() or "Could not install the speech engine.",
+                    )
                 return
-            self._optimistic[model_id] = DOWNLOADING
-            row.set_state(DOWNLOADING, progress=0, error="")
+            self._start_download(model_id, row)
 
         elif action == "cancel":
             try:
@@ -1060,7 +1184,7 @@ class ModelsSection(SectionCard):
     changed = pyqtSignal()
     selection_changed = pyqtSignal(str)
 
-    def __init__(self, config, catalog=None, backend=None, recommended_id=None, parent=None):
+    def __init__(self, config, catalog=None, backend=None, recommended_id=None, parent=None, install_controller=None):
         super().__init__("Models", parent)
         self.manager = ModelManagerWidget(
             config,
@@ -1068,6 +1192,7 @@ class ModelsSection(SectionCard):
             backend=backend,
             recommended_id=recommended_id,
             parent=self,
+            install_controller=install_controller,
         )
         self.manager.changed.connect(self._on_manager_changed)
         self.manager.selection_changed.connect(self._on_manager_selection)
@@ -1092,10 +1217,14 @@ class EngineSection(SectionCard):
     """Engine settings section: Groq vs offline, recommendation reason and options."""
 
     changed = pyqtSignal()
+    recommendation_changed = pyqtSignal(dict)
 
-    def __init__(self, config, hardware=None, recommendation=None, catalog=None, parent=None):
+    def __init__(self, config, hardware=None, recommendation=None, catalog=None, parent=None, install_controller=None):
         super().__init__("Engine", parent)
         self.config = config
+        self.install_controller = (
+            install_controller if install_controller is not None else get_install_controller()
+        )
         rec = recommendation if recommendation is not None else get_recommendation(
             config, hardware=hardware, catalog=catalog
         )
@@ -1118,6 +1247,9 @@ class EngineSection(SectionCard):
         radio_row.addStretch()
         self.body.addLayout(radio_row)
 
+        self.install_status = EngineInstallStatusBar(self.install_controller, self)
+        self.body.addWidget(self.install_status)
+
         self.lbl_reason = QLabel(self.recommended_reason)
         self.lbl_reason.setObjectName("HelperText")
         self.lbl_reason.setWordWrap(True)
@@ -1132,9 +1264,46 @@ class EngineSection(SectionCard):
         self.body.addWidget(self.chk_vad)
 
         self.radio_groq.toggled.connect(self._emit_changed)
-        self.radio_local.toggled.connect(self._emit_changed)
+        self.radio_local.toggled.connect(self._on_local_toggled)
         self.chk_fallback.toggled.connect(self._emit_changed)
         self.chk_vad.toggled.connect(self._emit_changed)
+
+        signal = getattr(self.install_controller, "state_changed", None) if self.install_controller is not None else None
+        if signal is not None:
+            try:
+                signal.connect(self._on_install_state_changed)
+            except Exception:
+                pass
+        if self.radio_local.isChecked():
+            self._ensure_engine_installed()
+
+    def _on_install_state_changed(self, state: str, message: str, needs_restart: bool = False):
+        if state == ENGINE_STATE_INSTALLED and not needs_restart:
+            self.refresh_recommendation()
+
+    def refresh_recommendation(self):
+        try:
+            rec = get_recommendation(self.config)
+        except Exception:
+            return
+        if not isinstance(rec, dict) or not rec.get("id"):
+            return
+        self.set_recommendation(rec)
+        if self.recommendation_changed:
+            self.recommendation_changed.emit(rec)
+
+    def _ensure_engine_installed(self):
+        if self.install_controller is None:
+            return
+        try:
+            self.install_controller.ensure_installed()
+        except Exception:
+            pass
+
+    def _on_local_toggled(self, checked: bool):
+        if checked:
+            self._ensure_engine_installed()
+        self._emit_changed()
 
     def _emit_changed(self, *_args):
         if self.changed:

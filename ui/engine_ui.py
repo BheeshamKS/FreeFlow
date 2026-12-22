@@ -209,7 +209,9 @@ def fallback_hardware() -> Dict[str, Any]:
         "cuda": False,
         "vram_gb": 0.0,
         "gpu_name": "",
+        "gpu_present": False,
         "gpu_failed": False,
+        "reason": "No working CUDA GPU found, using CPU",
     }
 
 
@@ -250,13 +252,13 @@ def detect_hardware(force: bool = False) -> Dict[str, Any]:
             vram = 0.0
         gpu_name_raw = _get_field(raw_hw, "gpu_name", "gpu", "cuda_device", "device_name", default="")
         gpu_name = str(gpu_name_raw) if gpu_name_raw else ""
+        gpu_present = bool(_get_field(raw_hw, "gpu_present", "has_gpu", "nvidia_gpu", default=False))
+        reason_text = str(_get_field(raw_hw, "reason", default="") or "").strip()
         gpu_failed = bool(_get_field(raw_hw, "cuda_failed", "gpu_check_failed", "cuda_error", default=False))
         if not gpu_failed:
-            gpu_present = bool(_get_field(raw_hw, "gpu_present", "has_gpu", "nvidia_gpu", default=False))
             gpu_failed = bool((gpu_present or gpu_name) and not cuda)
         if not gpu_failed:
-            reason_text = str(_get_field(raw_hw, "reason", default="") or "").lower()
-            if not cuda and "no working cuda" in reason_text:
+            if not cuda and "no working cuda" in reason_text.lower():
                 gpu_failed = True
         hw = {
             "cores": max(1, cores),
@@ -264,7 +266,9 @@ def detect_hardware(force: bool = False) -> Dict[str, Any]:
             "cuda": cuda,
             "vram_gb": max(0.0, vram),
             "gpu_name": gpu_name,
+            "gpu_present": gpu_present,
             "gpu_failed": gpu_failed,
+            "reason": reason_text,
         }
 
     _CACHE["hardware"] = dict(hw)
@@ -291,6 +295,9 @@ def _fallback_reason(hardware: Dict[str, Any]) -> str:
             f"{_fmt_number(hardware['ram_gb'])} GB RAM, "
             f"{_fmt_number(hardware['vram_gb'])} GB GPU"
         )
+    reason = str(hardware.get("reason") or "").strip().rstrip(".")
+    if reason and not hardware.get("cuda"):
+        return reason
     if hardware.get("gpu_failed"):
         return "No working CUDA GPU found, using CPU"
     return (
@@ -401,7 +408,8 @@ def models_dir() -> Path:
                 return Path(str(path))
     except Exception:
         pass
-    return Path.home() / ".cache" / "freeflow" / "models"
+    from core.platform import get_cache_dir
+    return get_cache_dir() / "models"
 
 
 # ==============================================================================

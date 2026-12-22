@@ -92,6 +92,11 @@ def default_downloader(
     Imports huggingface_hub lazily so Groq-only installs keep working.
     """
     try:
+        from core.engine_installer import configure_sys_path as _configure_engine_path
+        _configure_engine_path()
+    except Exception:
+        pass
+    try:
         from huggingface_hub import snapshot_download
     except Exception as exc:
         raise DownloadError(
