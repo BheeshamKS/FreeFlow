@@ -1626,6 +1626,112 @@ class TestLocalTranscriber(unittest.TestCase):
                     tr.transcribe("a.wav")
             self.assertTrue(getattr(ctx.exception, "kind", None))
 
+    def test_maxwell_transcriber_uses_gpu_worker(self):
+        import tempfile
+        from unittest import mock
+
+        class FakeWorkerClient:
+            instances = []
+
+            def __init__(self, data_dir=None):
+                self.requests = []
+                self.closed = 0
+                FakeWorkerClient.instances.append(self)
+
+            def request(self, payload, timeout=300.0):
+                self.requests.append(dict(payload))
+                if payload.get("cmd") == "load":
+                    return {"ok": True, "device": "cuda", "compute_type": "float32"}
+                return {"ok": True, "text": "hello gpu", "elapsed": 0.25, "device": "cuda"}
+
+            def close(self):
+                self.closed += 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            model_path = Path(tmp) / "tiny"
+            model_path.mkdir()
+            (model_path / "model.bin").write_bytes(b"weights")
+            with mock.patch("core.local_transcriber._use_maxwell_gpu", return_value=True), \
+                 mock.patch("core.local_transcriber._MaxwellWorkerClient", FakeWorkerClient), \
+                 mock.patch.dict("sys.modules", {"faster_whisper": None}):
+                from core.local_transcriber import LocalTranscriber
+                tr = LocalTranscriber("tiny", models_dir=tmp)
+                text = tr.transcribe(
+                    "clip.wav", language="en",
+                    options={"vad_filter": False, "initial_prompt": "React"},
+                )
+                self.assertEqual(text, "hello gpu")
+                self.assertEqual(len(FakeWorkerClient.instances), 1)
+                worker = FakeWorkerClient.instances[0]
+                self.assertEqual(worker.requests[0]["cmd"], "load")
+                self.assertEqual(worker.requests[0]["model"], str(model_path))
+                req = worker.requests[1]
+                self.assertEqual(req["cmd"], "transcribe")
+                self.assertEqual(req["audio"], "clip.wav")
+                self.assertEqual(req["model"], str(model_path))
+                self.assertFalse(req["vad_filter"])
+                self.assertEqual(req["language"], "en")
+                self.assertEqual(req["initial_prompt"], "React")
+                self.assertEqual(tr.transcribe("clip.wav"), "hello gpu")
+                self.assertEqual(len(FakeWorkerClient.instances), 1)
+                self.assertEqual(len(worker.requests), 3)
+                tr.close()
+                self.assertGreaterEqual(worker.closed, 1)
+
+    def test_maxwell_worker_error_is_wrapped(self):
+        import tempfile
+        from unittest import mock
+
+        class FailingWorkerClient:
+            def __init__(self, data_dir=None):
+                pass
+
+            def request(self, payload, timeout=300.0):
+                if payload.get("cmd") == "load":
+                    return {"ok": True, "compute_type": "float32"}
+                return {"ok": False, "error": "cudaErrorNoKernelImageForDevice"}
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            model_path = Path(tmp) / "tiny"
+            model_path.mkdir()
+            (model_path / "model.bin").write_bytes(b"weights")
+            with mock.patch("core.local_transcriber._use_maxwell_gpu", return_value=True), \
+                 mock.patch("core.local_transcriber._MaxwellWorkerClient", FailingWorkerClient):
+                from core.local_transcriber import LocalTranscriber
+                tr = LocalTranscriber("tiny", models_dir=tmp)
+                with self.assertRaises(Exception) as ctx:
+                    tr.transcribe("clip.wav")
+                self.assertTrue(getattr(ctx.exception, "kind", None))
+                self.assertIn("cudaErrorNoKernelImageForDevice", str(ctx.exception))
+
+    def test_maxwell_not_used_when_cpu_requested(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from core.local_transcriber import _use_maxwell_gpu
+        gpu = SimpleNamespace(name="Quadro M5000M", compute_capability="5.2")
+        with mock.patch("core.cuda_support.query_nvidia_gpu", return_value=gpu), \
+             mock.patch("core.cuda_support.maxwell_runtime_supported_platform", return_value=True), \
+             mock.patch("core.cuda_support.maxwell_runtime_installed", return_value=True):
+            self.assertFalse(_use_maxwell_gpu("cpu"))
+            self.assertTrue(_use_maxwell_gpu(None))
+            self.assertTrue(_use_maxwell_gpu("cuda"))
+
+    def test_maxwell_worker_helpers(self):
+        from core import maxwell_worker
+        from core.cuda_support import parse_worker_output
+        self.assertEqual(maxwell_worker.preferred_compute_type(["float32"]), "float32")
+        self.assertEqual(
+            maxwell_worker.preferred_compute_type(["float32", "float16"]),
+            "float16",
+        )
+        self.assertIsNone(maxwell_worker.preferred_compute_type([]))
+        parsed = parse_worker_output("[info] log line\n{\"ok\": true, \"device_count\": 1}\n")
+        self.assertEqual(parsed, {"ok": True, "device_count": 1})
+        self.assertIsNone(parse_worker_output("not json"))
+
 
 class TestSpeedTest(unittest.TestCase):
     """Speed test timing, warning and error handling."""
@@ -1723,6 +1829,569 @@ class TestFallbackLogic(unittest.TestCase):
         self.assertTrue(should_fall_back("network timeout", AppConfig(), True))
         self.assertEqual(classify_error(Err("too_large")), "too_large")
         self.assertEqual(classify_error(Err("auth")), "auth")
+
+
+class TestCudaDetection(unittest.TestCase):
+    """CUDA detection with mocked nvidia-smi, CTranslate2 and libraries."""
+
+    def _gpu(self, name="Quadro M5000M", total_mb=8192, free_mb=7920, cap="5.2"):
+        from core.cuda_support import NvidiaGpu
+        return NvidiaGpu(
+            name=name, total_vram_mb=total_mb, free_vram_mb=free_mb,
+            driver_version="580.0", compute_capability=cap,
+        )
+
+    def test_ctranslate2_arch_support_parse(self):
+        from unittest.mock import patch
+        from core.cuda_support import ctranslate2_supports_arch
+        with patch("core.cuda_support.ctranslate2_supported_archs", return_value=({53, 60, 61, 70, 75, 80, 86}, {86})):
+            self.assertFalse(ctranslate2_supports_arch("5.2"))
+            self.assertTrue(ctranslate2_supports_arch("6.0"))
+            self.assertTrue(ctranslate2_supports_arch("8.6"))
+            self.assertIsNone(ctranslate2_supports_arch(""))
+
+    def test_gpu_present_recommends_large_model(self):
+        from unittest.mock import patch
+        from core.models import detect_hardware, reset_hardware_cache, recommend_model
+        gpu = self._gpu(name="RTX 3060", total_mb=8192, free_mb=7500, cap="8.6")
+        with patch("core.cuda_support.query_nvidia_gpu", return_value=gpu), \
+             patch("core.cuda_support.configure_cuda_libraries", return_value=[]), \
+             patch("core.cuda_support.ctranslate2_cuda_info", return_value=(True, "ok", ["float16", "int8_float16"])), \
+             patch("core.cuda_support.ctranslate2_supports_arch", return_value=True), \
+             patch("core.cuda_support.cuda_libraries_ready", return_value=True), \
+             patch("core.cuda_support.cuda_runtime_check", return_value=(True, "ok")):
+            reset_hardware_cache()
+            hw = detect_hardware(timeout_s=1)
+            self.assertTrue(hw.cuda_available)
+            self.assertTrue(hw.gpu_present)
+            self.assertEqual(hw.gpu_name, "RTX 3060")
+            self.assertEqual(hw.cuda_vram_gb, 8.0)
+            self.assertIn("Working CUDA GPU verified", hw.reason)
+            rec = recommend_model(hw, language="en", output_style="native")
+            self.assertEqual(rec.model_name, "large-v3-turbo")
+            self.assertEqual(rec.upgrade, "large-v3")
+
+    def test_gpu_absent_uses_cpu(self):
+        from unittest.mock import patch
+        from core.models import detect_hardware, reset_hardware_cache, recommend_model, CPU_ONLY_REASON
+        with patch("core.cuda_support.query_nvidia_gpu", return_value=None), \
+             patch("core.cuda_support.configure_cuda_libraries", return_value=[]):
+            reset_hardware_cache()
+            hw = detect_hardware(timeout_s=1)
+            self.assertFalse(hw.cuda_available)
+            self.assertFalse(hw.gpu_present)
+            self.assertEqual(hw.cuda_vram_gb, 0.0)
+            self.assertIn("No working CUDA GPU", hw.reason)
+            self.assertEqual(hw.reason, CPU_ONLY_REASON)
+            rec = recommend_model(hw, language="en", output_style="native")
+            self.assertEqual(rec.model_name, "small.en")
+
+    def test_missing_cuda_libraries_reports_reason(self):
+        from unittest.mock import patch
+        from core.models import detect_hardware, reset_hardware_cache, recommend_model
+        gpu = self._gpu(name="RTX 4070", total_mb=12288, free_mb=11000, cap="8.9")
+        with patch("core.cuda_support.query_nvidia_gpu", return_value=gpu), \
+             patch("core.cuda_support.configure_cuda_libraries", return_value=[]), \
+             patch("core.cuda_support.ctranslate2_cuda_info", return_value=(True, "ok", ["float16"])), \
+             patch("core.cuda_support.ctranslate2_supports_arch", return_value=True), \
+             patch("core.cuda_support.cuda_libraries_ready", return_value=False):
+            reset_hardware_cache()
+            hw = detect_hardware(timeout_s=1)
+            self.assertFalse(hw.cuda_available)
+            self.assertTrue(hw.gpu_present)
+            self.assertEqual(hw.gpu_name, "RTX 4070")
+            self.assertIn("cuBLAS", hw.reason)
+            self.assertIn("cuDNN", hw.reason)
+            self.assertIn("Using CPU", hw.reason)
+            rec = recommend_model(hw, language="en", output_style="native")
+            self.assertEqual(rec.model_name, "base.en")
+            self.assertIn("cannot be used", rec.reason)
+
+    def test_needs_maxwell_runtime_detection(self):
+        from types import SimpleNamespace
+        from core.cuda_support import needs_maxwell_runtime
+        self.assertTrue(needs_maxwell_runtime(SimpleNamespace(compute_capability="5.2")))
+        self.assertTrue(needs_maxwell_runtime(SimpleNamespace(compute_capability="5.0")))
+        self.assertFalse(needs_maxwell_runtime(SimpleNamespace(compute_capability="5.3")))
+        self.assertFalse(needs_maxwell_runtime(SimpleNamespace(compute_capability="8.6")))
+        self.assertFalse(needs_maxwell_runtime(None))
+
+    def test_maxwell_without_runtime_reports_install_reason(self):
+        from unittest.mock import patch
+        from core.models import detect_hardware, reset_hardware_cache, recommend_model
+        gpu = self._gpu(name="Quadro M5000M", total_mb=8192, free_mb=7920, cap="5.2")
+        with patch("core.cuda_support.query_nvidia_gpu", return_value=gpu), \
+             patch("core.cuda_support.configure_cuda_libraries", return_value=[]), \
+             patch("core.cuda_support.maxwell_runtime_supported_platform", return_value=True), \
+             patch("core.cuda_support.maxwell_runtime_installed", return_value=False):
+            reset_hardware_cache()
+            hw = detect_hardware(timeout_s=1)
+            self.assertFalse(hw.cuda_available)
+            self.assertTrue(hw.gpu_present)
+            self.assertEqual(hw.cuda_compute_capability, "5.2")
+            self.assertIn("5.2", hw.reason)
+            self.assertIn("GPU speech engine", hw.reason)
+            self.assertIn("not installed", hw.reason)
+            self.assertIn("Using CPU", hw.reason)
+            rec = recommend_model(hw, language="en", output_style="native")
+            self.assertEqual(rec.model_name, "base.en")
+            self.assertIn("cannot be used", rec.reason)
+
+    def test_maxwell_with_runtime_uses_cuda_and_recommends_turbo(self):
+        from unittest.mock import patch
+        from core.models import detect_hardware, reset_hardware_cache, recommend_model
+        gpu = self._gpu(name="Quadro M5000M", total_mb=8192, free_mb=7920, cap="5.2")
+        probe = {"ok": True, "version": "4.8.0", "compute_types": ["float32"], "device_count": 1}
+        with patch("core.cuda_support.query_nvidia_gpu", return_value=gpu), \
+             patch("core.cuda_support.configure_cuda_libraries", return_value=[]), \
+             patch("core.cuda_support.maxwell_runtime_supported_platform", return_value=True), \
+             patch("core.cuda_support.maxwell_runtime_installed", return_value=True), \
+             patch("core.cuda_support.run_maxwell_worker_probe", return_value=(True, probe)):
+            reset_hardware_cache()
+            hw = detect_hardware(timeout_s=1)
+            self.assertTrue(hw.cuda_available)
+            self.assertEqual(hw.cuda_vram_gb, 8.0)
+            self.assertEqual(hw.cuda_compute_type, "float32")
+            self.assertIn("Working CUDA GPU verified", hw.reason)
+            rec = recommend_model(hw, language="en", output_style="native")
+            self.assertEqual(rec.model_name, "large-v3-turbo")
+            self.assertIsNone(rec.upgrade)
+            self.assertIn("Quadro M5000M", rec.reason)
+
+    def test_maxwell_runtime_failed_check_reports_reason(self):
+        from unittest.mock import patch
+        from core.models import detect_hardware, reset_hardware_cache
+        gpu = self._gpu(name="Quadro M5000M", total_mb=8192, free_mb=7920, cap="5.2")
+        with patch("core.cuda_support.query_nvidia_gpu", return_value=gpu), \
+             patch("core.cuda_support.configure_cuda_libraries", return_value=[]), \
+             patch("core.cuda_support.maxwell_runtime_supported_platform", return_value=True), \
+             patch("core.cuda_support.maxwell_runtime_installed", return_value=True), \
+             patch("core.cuda_support.run_maxwell_worker_probe", return_value=(False, {"ok": False, "error": "cudaErrorNoKernelImageForDevice"})):
+            reset_hardware_cache()
+            hw = detect_hardware(timeout_s=1)
+            self.assertFalse(hw.cuda_available)
+            self.assertIn("GPU speech engine check failed", hw.reason)
+            self.assertIn("cudaErrorNoKernelImageForDevice", hw.reason)
+
+    def test_maxwell_on_unsupported_platform_reports_reason(self):
+        from unittest.mock import patch
+        from core.models import detect_hardware, reset_hardware_cache
+        gpu = self._gpu(name="Quadro M5000M", total_mb=8192, free_mb=7920, cap="5.2")
+        with patch("core.cuda_support.query_nvidia_gpu", return_value=gpu), \
+             patch("core.cuda_support.configure_cuda_libraries", return_value=[]), \
+             patch("core.cuda_support.maxwell_runtime_supported_platform", return_value=False):
+            reset_hardware_cache()
+            hw = detect_hardware(timeout_s=1)
+            self.assertFalse(hw.cuda_available)
+            self.assertIn("Linux x86_64", hw.reason)
+            self.assertIn("Using CPU", hw.reason)
+
+
+class TestEngineInstaller(unittest.TestCase):
+    """Automatic faster-whisper installer with mocked commands and imports."""
+
+    def _installer(self, tmp, runner, probe, writable=True, gpu=None, cuda_ready=None, configure_cuda=None):
+        from core.engine_installer import EngineInstaller
+        return EngineInstaller(
+            python="py",
+            runner=runner,
+            probe=probe,
+            data_dir=Path(tmp) / "data",
+            current_env_writable=writable,
+            timeout=5,
+            gpu_query=(lambda: gpu) if gpu is not None or cuda_ready is None else (lambda: None),
+            cuda_libs_ready=cuda_ready or (lambda: True),
+            configure_cuda=configure_cuda or (lambda: None),
+        )
+
+    def test_already_installed_skips_pip(self):
+        import tempfile
+        calls = []
+
+        def runner(args, timeout):
+            calls.append(args)
+            return (1, "must not run")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = self._installer(tmp, runner, lambda: True)
+            result = inst.install()
+            self.assertTrue(result.ok)
+            self.assertEqual(result.state, "installed")
+            self.assertEqual(result.strategy, "already")
+            self.assertEqual(calls, [])
+            self.assertIn("Speech engine ready", result.message)
+
+    def test_install_success_in_app_environment(self):
+        import tempfile
+        installed = {"ok": False}
+        calls = []
+
+        def runner(args, timeout):
+            calls.append(args)
+            if args[1:] == ["-m", "pip", "--version"]:
+                return (0, "pip 26")
+            if "install" in args:
+                installed["ok"] = True
+                return (0, "Successfully installed faster-whisper")
+            return (1, "unexpected")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = self._installer(tmp, runner, lambda: installed["ok"])
+            statuses = []
+            result = inst.install(statuses.append)
+            self.assertTrue(result.ok)
+            self.assertEqual(result.state, "installed")
+            self.assertEqual(result.strategy, "app_env")
+            self.assertIn("Installing speech engine...", statuses)
+            install_args = [a for a in calls if "install" in a][0]
+            self.assertEqual(install_args[0], "py")
+            self.assertIn("faster-whisper", install_args)
+            self.assertNotIn("--target", install_args)
+            self.assertFalse(any("nvidia-" in a for a in install_args))
+
+    def test_fallback_to_user_folder_when_env_not_writable(self):
+        import tempfile
+        import sys
+        installed = {"ok": False}
+        calls = []
+
+        def runner(args, timeout):
+            calls.append(args)
+            if args[1:] == ["-m", "pip", "--version"]:
+                return (0, "pip 26")
+            if "--target" in args:
+                target = Path(args[args.index("--target") + 1])
+                target.mkdir(parents=True, exist_ok=True)
+                (target / "marker.py").write_text("# fake package", encoding="utf-8")
+                installed["ok"] = True
+                return (0, "Successfully installed faster-whisper")
+            return (1, "unexpected")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = self._installer(tmp, runner, lambda: installed["ok"], writable=False)
+            result = inst.install()
+            self.assertTrue(result.ok)
+            self.assertEqual(result.strategy, "user_folder")
+            self.assertIn("user folder", result.message)
+            self.assertTrue(Path(result.location).is_dir())
+            from core.engine_installer import _read_recorded_paths, configure_sys_path
+            self.assertIn(str(Path(result.location)), _read_recorded_paths(inst.data_dir))
+            configure_sys_path(inst.data_dir)
+            self.assertIn(str(result.location), sys.path)
+            try:
+                sys.path.remove(str(result.location))
+            except ValueError:
+                pass
+
+    def test_failure_then_retry_success(self):
+        import tempfile
+        state = {"ok": False, "fail": True}
+
+        def runner(args, timeout):
+            if args[1:] == ["-m", "pip", "--version"]:
+                return (0, "pip 26")
+            if "install" in args:
+                if state["fail"]:
+                    return (1, "ERROR: Could not find a version that satisfies the requirement faster-whisper (connection timeout)")
+                state["ok"] = True
+                return (0, "Successfully installed faster-whisper")
+            return (1, "unexpected")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = self._installer(tmp, runner, lambda: state["ok"])
+            first = inst.install()
+            self.assertFalse(first.ok)
+            self.assertEqual(first.state, "error")
+            self.assertIn("internet", first.message.lower())
+            state["fail"] = False
+            second = inst.install()
+            self.assertTrue(second.ok)
+            self.assertEqual(second.state, "installed")
+
+    def test_partial_install_reports_restart_or_retry(self):
+        import tempfile
+
+        def runner(args, timeout):
+            if args[1:] == ["-m", "pip", "--version"]:
+                return (0, "pip 26")
+            if args[1:3] == ["-m", "venv"]:
+                return (1, "venv failed")
+            if "install" in args:
+                if "--target" in args:
+                    target = Path(args[args.index("--target") + 1])
+                    target.mkdir(parents=True, exist_ok=True)
+                return (0, "Successfully installed faster-whisper")
+            return (1, "unexpected")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = self._installer(tmp, runner, lambda: False)
+            result = inst.install()
+            self.assertFalse(result.ok)
+            self.assertEqual(result.state, "error")
+            self.assertTrue(result.needs_restart)
+            self.assertIn("Restart", result.message)
+            self.assertIn("try again", result.message.lower())
+
+    def test_gpu_present_installs_cuda_libraries(self):
+        import tempfile
+        from types import SimpleNamespace
+        gpu = SimpleNamespace(name="GeForce RTX 3060", compute_capability="8.6")
+        installed = {"ok": False}
+        libs = {"ready": False}
+        configure_calls = {"count": 0}
+        calls = []
+
+        def runner(args, timeout):
+            calls.append(args)
+            if args[1:] == ["-m", "pip", "--version"]:
+                return (0, "pip 26")
+            if "install" in args:
+                installed["ok"] = True
+                libs["ready"] = True
+                return (0, "Successfully installed")
+            return (1, "unexpected")
+
+        def configure():
+            configure_calls["count"] += 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = self._installer(
+                tmp, runner, lambda: installed["ok"],
+                gpu=gpu, cuda_ready=lambda: libs["ready"], configure_cuda=configure,
+            )
+            # Force the fake GPU into this installer (helper uses None for no-GPU tests)
+            inst._gpu_query = lambda: gpu
+            result = inst.install()
+            self.assertTrue(result.ok)
+            self.assertEqual(result.strategy, "app_env")
+            install_args = [a for a in calls if "install" in a][0]
+            self.assertIn("nvidia-cublas-cu12", install_args)
+            self.assertIn("nvidia-cudnn-cu12", install_args)
+            self.assertGreater(configure_calls["count"], 0)
+
+    def test_existing_engine_installs_missing_gpu_libraries(self):
+        import tempfile
+        from types import SimpleNamespace
+        gpu = SimpleNamespace(name="RTX 4070", compute_capability="8.9")
+        libs = {"ready": False}
+        calls = []
+
+        def runner(args, timeout):
+            calls.append(args)
+            if args[1:] == ["-m", "pip", "--version"]:
+                return (0, "pip 26")
+            if "install" in args:
+                libs["ready"] = True
+                return (0, "Successfully installed nvidia-cublas-cu12 nvidia-cudnn-cu12")
+            return (1, "unexpected")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = self._installer(
+                tmp, runner, lambda: True,
+                gpu=gpu, cuda_ready=lambda: libs["ready"],
+            )
+            inst._gpu_query = lambda: gpu
+            statuses = []
+            result = inst.install(statuses.append)
+            self.assertTrue(result.ok)
+            self.assertNotEqual(result.strategy, "already")
+            install_args = [a for a in calls if "install" in a][0]
+            self.assertIn("nvidia-cublas-cu12", install_args)
+            self.assertIn("nvidia-cudnn-cu12", install_args)
+            self.assertIn("Installing GPU libraries...", statuses)
+
+    def test_missing_pip_creates_private_venv(self):
+        import tempfile
+        import sys
+        installed = {"ok": False}
+
+        def runner(args, timeout):
+            if args[1:] == ["-m", "pip", "--version"]:
+                return (1, "No module named pip")
+            if args[1:3] == ["-m", "venv"]:
+                venv_dir = Path(args[3])
+                py = venv_dir / "bin" / "python3"
+                py.parent.mkdir(parents=True, exist_ok=True)
+                py.write_text("#!/bin/sh\n", encoding="utf-8")
+                site = venv_dir / "lib" / "python3.12" / "site-packages"
+                site.mkdir(parents=True, exist_ok=True)
+                return (0, "")
+            if "install" in args and "pip" in args:
+                installed["ok"] = True
+                return (0, "Successfully installed faster-whisper")
+            return (1, "unexpected")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = self._installer(tmp, runner, lambda: installed["ok"], writable=False)
+            result = inst.install()
+            self.assertTrue(result.ok)
+            self.assertEqual(result.strategy, "private_venv")
+            self.assertIn("private environment", result.message)
+            self.assertIn(result.location, sys.path)
+            try:
+                sys.path.remove(result.location)
+            except ValueError:
+                pass
+
+    def _maxwell_harness(self, tmp, download_hook=None):
+        import io
+        import tarfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from core import cuda_support
+        gpu = SimpleNamespace(name="Quadro M5000M", compute_capability="5.2")
+        calls = []
+
+        def download(url, dest):
+            calls.append(("download", url))
+            dest = Path(dest)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if download_hook is not None:
+                download_hook(url, dest, calls)
+                return
+            if "python-build-standalone" in url:
+                with tarfile.open(dest, "w:gz") as tar:
+                    info = tarfile.TarInfo("python/bin/python3.12")
+                    info.size = 0
+                    info.mode = 0o755
+                    tar.addfile(info, io.BytesIO(b""))
+            else:
+                dest.write_bytes(b"fake-conda")
+
+        def runner(args, timeout):
+            calls.append(list(args))
+            if args[1:] == ["-m", "pip", "--version"]:
+                return (0, "pip 26")
+            if args[1:3] == ["-m", "venv"]:
+                venv_dir = Path(args[3])
+                py = venv_dir / "bin" / "python3"
+                py.parent.mkdir(parents=True, exist_ok=True)
+                py.write_text("#!/bin/sh\n", encoding="utf-8")
+                site = venv_dir / "lib" / "python3.12" / "site-packages"
+                (site / "ctranslate2.libs").mkdir(parents=True, exist_ok=True)
+                (site / "ctranslate2").mkdir(exist_ok=True)
+                (site / "faster_whisper").mkdir(exist_ok=True)
+                return (0, "")
+            if "install" in args:
+                return (0, "Successfully installed")
+            if "--probe" in args:
+                return (0, "[info] log\n{\"ok\": true, \"version\": \"4.8.0\", \"compute_types\": [\"float32\"], \"device_count\": 1}")
+            return (1, "unexpected")
+
+        def extract(archive, dest):
+            lib_dir = Path(dest) / "lib"
+            lib_dir.mkdir(parents=True, exist_ok=True)
+            if "openblas" in Path(archive).name:
+                (lib_dir / "libopenblasp-r0.3.34.so").write_bytes(b"openblas")
+            else:
+                (lib_dir / "libgfortran.so.5.0.0").write_bytes(b"gfortran")
+
+        return gpu, calls, download, runner, extract, patch, cuda_support
+
+    def test_maxwell_install_runs_private_runtime(self):
+        import tempfile
+        from core.engine_installer import EngineInstaller
+        from core import cuda_support
+        with tempfile.TemporaryDirectory() as tmp:
+            gpu, calls, download, runner, extract, patch, cuda_support = self._maxwell_harness(tmp)
+            statuses = []
+            with patch("core.cuda_support.maxwell_runtime_supported_platform", return_value=True), \
+                 patch("core.engine_installer._extract_conda_archive", side_effect=extract):
+                inst = EngineInstaller(
+                    python="py", runner=runner, probe=lambda: False,
+                    data_dir=Path(tmp) / "data", timeout=5,
+                    gpu_query=lambda: gpu, download=download,
+                )
+                result = inst.install(statuses.append)
+                self.assertTrue(result.ok, result.error)
+                self.assertEqual(result.state, "installed")
+                self.assertEqual(result.strategy, "maxwell_venv")
+                self.assertIn("GPU speech engine ready", result.message)
+                for text in (
+                    "Installing GPU speech engine...",
+                    "Downloading Python 3.12 runtime...",
+                    "Installing GPU speech engine packages...",
+                    "Installing Maxwell CUDA engine...",
+                    "Installing GPU math library...",
+                    "GPU speech engine ready.",
+                ):
+                    self.assertIn(text, statuses)
+                install_calls = [c for c in calls if isinstance(c, list) and "install" in c]
+                self.assertTrue(any("nvidia-cudnn-cu12<9.11" in c for c in install_calls))
+                self.assertTrue(any("nvidia-cublas-cu12" in c for c in install_calls))
+                self.assertTrue(any(any("ctranslate2-4.8.0-cp312" in str(a) for a in c) for c in install_calls))
+                self.assertTrue(any(c[0] == "download" and "libopenblas" in c[1] for c in calls if isinstance(c, tuple)))
+                marker = cuda_support.maxwell_marker_file(inst.data_dir)
+                self.assertTrue(marker.is_file())
+                self.assertTrue(cuda_support.maxwell_runtime_installed(inst.data_dir))
+                from core.engine_installer import MAXWELL_OPENBLAS_SONAME
+                site = cuda_support.maxwell_site_packages(cuda_support.maxwell_venv_dir(inst.data_dir))
+                self.assertTrue((site / "ctranslate2.libs" / MAXWELL_OPENBLAS_SONAME).is_file())
+                again = inst.install(statuses.append)
+                self.assertTrue(again.ok)
+                self.assertEqual(again.strategy, "already")
+
+    def test_maxwell_install_offline_error_then_retry(self):
+        import tempfile
+        from core.engine_installer import EngineInstaller
+        with tempfile.TemporaryDirectory() as tmp:
+            state = {"fail": True}
+
+            def hook(url, dest, calls):
+                if "python-build-standalone" in url and state["fail"]:
+                    raise OSError("Network is unreachable")
+                if "python-build-standalone" in url:
+                    import io, tarfile
+                    with tarfile.open(dest, "w:gz") as tar:
+                        info = tarfile.TarInfo("python/bin/python3.12")
+                        info.size = 0
+                        info.mode = 0o755
+                        tar.addfile(info, io.BytesIO(b""))
+                else:
+                    dest.write_bytes(b"fake-conda")
+
+            gpu, calls, download, runner, extract, patch, cuda_support = self._maxwell_harness(tmp, download_hook=hook)
+            with patch("core.cuda_support.maxwell_runtime_supported_platform", return_value=True), \
+                 patch("core.engine_installer._extract_conda_archive", side_effect=extract):
+                inst = EngineInstaller(
+                    python="py", runner=runner, probe=lambda: False,
+                    data_dir=Path(tmp) / "data", timeout=5,
+                    gpu_query=lambda: gpu, download=download,
+                )
+                first = inst.install()
+                self.assertFalse(first.ok)
+                self.assertEqual(first.state, "error")
+                self.assertIn("internet", first.message.lower())
+                state["fail"] = False
+                second = inst.install()
+                self.assertTrue(second.ok, second.error)
+                self.assertEqual(second.strategy, "maxwell_venv")
+
+    def test_maxwell_install_probe_failure_returns_error(self):
+        import tempfile
+        from core.engine_installer import EngineInstaller
+        with tempfile.TemporaryDirectory() as tmp:
+            gpu, calls, download, runner, extract, patch, cuda_support = self._maxwell_harness(tmp)
+
+            def bad_runner(args, timeout):
+                if "--probe" in args:
+                    calls.append(list(args))
+                    return (0, '{"ok": false, "error": "cudaErrorNoKernelImageForDevice"}')
+                return runner(args, timeout)
+
+            with patch("core.cuda_support.maxwell_runtime_supported_platform", return_value=True), \
+                 patch("core.engine_installer._extract_conda_archive", side_effect=extract):
+                inst = EngineInstaller(
+                    python="py", runner=bad_runner, probe=lambda: False,
+                    data_dir=Path(tmp) / "data", timeout=5,
+                    gpu_query=lambda: gpu, download=download,
+                )
+                result = inst.install()
+                self.assertFalse(result.ok)
+                self.assertEqual(result.state, "error")
+                self.assertIn("Try again", result.message)
+                self.assertIn("cudaErrorNoKernelImageForDevice", result.error)
+                self.assertFalse(cuda_support.maxwell_marker_file(inst.data_dir).is_file())
 
 
 class TestOfflineAppImport(unittest.TestCase):
@@ -2287,6 +2956,38 @@ class TestConversionMethodSelection(unittest.TestCase):
         self.assertIsNone(transcription_language(None))
 
 
+class _StubInstallController:
+    """In-memory engine install controller for offscreen UI tests."""
+
+    def __init__(self, state="installed"):
+        self.state = state
+        self.message = "Speech engine ready." if state == "installed" else "Installing speech engine..."
+        self.needs_restart = False
+        self.ensure_calls = []
+        self.pending = []
+        self.retry_calls = 0
+
+    def current_state(self):
+        return self.state, self.message, self.needs_restart
+
+    def ensure_installed(self, then=None):
+        self.ensure_calls.append(then)
+        if self.state == "installed":
+            if then is not None:
+                then()
+        elif then is not None:
+            self.pending.append(then)
+
+    def retry(self):
+        self.retry_calls += 1
+        self.state = "installed"
+        self.message = "Speech engine ready."
+        self.needs_restart = False
+        pending, self.pending = self.pending, []
+        for callback in pending:
+            callback()
+
+
 class _StubDownloadBackend:
     """In-memory download backend for offscreen model manager tests."""
 
@@ -2338,9 +3039,24 @@ class TestEngineUISections(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from PyQt6.QtWidgets import QApplication
+        from unittest.mock import patch
         import sys
         if QApplication.instance() is None:
             cls._qapp = QApplication(sys.argv)
+        cls._install_stub = _StubInstallController()
+        cls._settings_install_patch = patch(
+            "ui.settings.get_install_controller", return_value=cls._install_stub
+        )
+        cls._onboarding_install_patch = patch(
+            "ui.onboarding.get_install_controller", return_value=cls._install_stub
+        )
+        cls._settings_install_patch.start()
+        cls._onboarding_install_patch.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._settings_install_patch.stop()
+        cls._onboarding_install_patch.stop()
 
     def _render(self, widget):
         from PyQt6.QtWidgets import QApplication
@@ -2689,6 +3405,41 @@ class TestEngineUISections(unittest.TestCase):
         self._render(hud)
         hud.hide_hud()
 
+    def test_engine_install_status_bar_and_download_wait(self):
+        from core.config import AppConfig
+        from ui.settings import EngineSection, ModelsSection
+
+        cfg = AppConfig(groq_api_key="")
+        controller = _StubInstallController(state="error")
+        controller.message = "Could not install the speech engine. Check your internet connection and try again."
+        engine = EngineSection(
+            cfg, recommendation=_TEST_RECOMMENDATION, catalog=_TEST_CATALOG,
+            install_controller=controller,
+        )
+        self.assertIn("internet", engine.install_status.lbl_status.text())
+        self.assertFalse(engine.install_status.btn_retry.isHidden())
+        engine.install_status.btn_retry.click()
+        self.assertEqual(controller.retry_calls, 1)
+
+        # Download waits for the engine install and then starts automatically
+        backend = _StubDownloadBackend()
+        waiting = _StubInstallController(state="installing")
+        models = ModelsSection(
+            cfg, catalog=_TEST_CATALOG, backend=backend, recommended_id="small",
+            install_controller=waiting,
+        )
+        models.manager.rows["base"].btn_action.click()
+        self.assertEqual(backend.calls, [])
+        self.assertIn("Installing speech engine", models.manager.lbl_notice.text())
+        self._render(models)
+        waiting.state = "installed"
+        pending, waiting.pending = waiting.pending, []
+        for callback in pending:
+            callback()
+        self.assertIn(("download", "base"), backend.calls)
+        self.assertEqual(models.manager.rows["base"].state, "downloading")
+        models.manager._timer.stop()
+
     def test_main_window_settings_includes_new_sections(self):
         from unittest.mock import patch
         from PyQt6.QtWidgets import QApplication
@@ -2712,6 +3463,544 @@ class TestEngineUISections(unittest.TestCase):
         self.assertFalse(pixmap.isNull())
         win.close()
         QApplication.processEvents()
+
+
+class TestPlatformPaths(unittest.TestCase):
+    """Platform-mocked tests for Windows and macOS paths and helpers."""
+
+    def test_windows_paths(self):
+        import tempfile
+        from unittest.mock import patch
+        import core.platform as plat
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(plat, "is_windows", return_value=True), \
+                 patch.object(plat, "is_macos", return_value=False), \
+                 patch.object(plat, "is_linux", return_value=False), \
+                 patch.dict(os.environ, {"APPDATA": tmp + "/roaming", "LOCALAPPDATA": tmp + "/local"}):
+                self.assertEqual(plat.get_config_dir(), Path(tmp) / "roaming" / "FreeFlow")
+                self.assertEqual(plat.get_cache_dir(), Path(tmp) / "local" / "FreeFlow" / "cache")
+                self.assertEqual(plat.get_data_dir(), Path(tmp) / "local" / "FreeFlow")
+                self.assertEqual(plat.get_display_name(), "Windows")
+
+    def test_macos_paths(self):
+        import tempfile
+        from unittest.mock import patch
+        import core.platform as plat
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(plat, "is_windows", return_value=False), \
+                 patch.object(plat, "is_macos", return_value=True), \
+                 patch.object(plat, "is_linux", return_value=False), \
+                 patch.dict(os.environ, {"HOME": tmp}):
+                self.assertEqual(plat.get_config_dir(), Path(tmp) / "Library" / "Application Support" / "FreeFlow")
+                self.assertEqual(plat.get_cache_dir(), Path(tmp) / "Library" / "Caches" / "FreeFlow")
+                self.assertEqual(plat.get_data_dir(), Path(tmp) / "Library" / "Application Support" / "FreeFlow")
+                self.assertEqual(plat.get_display_name(), "macOS")
+
+    def test_macos_ffmpeg_discovery(self):
+        import tempfile
+        from unittest.mock import patch
+        import core.platform as plat
+        with tempfile.TemporaryDirectory() as tmp:
+            bundled = Path(tmp) / "Library" / "Application Support" / "FreeFlow" / "ffmpeg" / "ffmpeg"
+            bundled.parent.mkdir(parents=True)
+            bundled.write_text("#!/bin/sh\n", encoding="utf-8")
+            os.chmod(bundled, 0o755)
+            with patch.object(plat, "is_windows", return_value=False), \
+                 patch.object(plat, "is_macos", return_value=True), \
+                 patch.object(plat, "is_linux", return_value=False), \
+                 patch.object(plat.shutil, "which", return_value=None), \
+                 patch.dict(os.environ, {"HOME": tmp}):
+                self.assertEqual(plat.find_ffmpeg(), str(bundled))
+
+    def test_linux_cache_and_recording_store(self):
+        import tempfile
+        from unittest.mock import patch
+        import core.platform as plat
+        import core.recording_store as store
+        import core.models as models
+        import core.chunker as chunker
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy = Path(tmp) / "legacy"
+            legacy.mkdir()
+            with patch.object(store, "get_cache_dir", return_value=legacy):
+                self.assertEqual(store.cache_dir(), legacy)
+                self.assertEqual(store.last_recording_path(), legacy / "last_recording.wav")
+            with patch.object(models, "get_cache_dir", return_value=legacy):
+                self.assertEqual(models.models_dir(create=False), legacy / "models")
+            with patch.object(chunker, "find_ffmpeg", return_value=None):
+                self.assertFalse(chunker.ffmpeg_available())
+                self.assertIsNone(chunker.encode_to_flac(os.path.join(tmp, "missing.wav")))
+            with patch.object(chunker, "find_ffmpeg", return_value="/usr/bin/ffmpeg"):
+                self.assertTrue(chunker.ffmpeg_available())
+
+
+class TestCrossPlatformEngine(unittest.TestCase):
+    """Platform-mocked tests for runtime selection and CUDA notes."""
+
+    def test_runtime_python_urls_per_platform(self):
+        from unittest.mock import patch
+        import core.engine_installer as inst
+        cases = [
+            (True, False, "x86_64", "windows-msvc"),
+            (False, True, "arm64", "aarch64-apple-darwin"),
+            (False, True, "x86_64", "x86_64-apple-darwin"),
+            (False, False, "x86_64", "x86_64-unknown-linux-gnu"),
+        ]
+        for is_win, is_mac, machine, expected in cases:
+            with patch.object(inst, "is_windows", return_value=is_win), \
+                 patch.object(inst, "is_macos", return_value=is_mac), \
+                 patch.object(inst._platform, "machine", return_value=machine):
+                url = inst.runtime_python_url()
+                self.assertIsNotNone(url)
+                self.assertIn(expected, url)
+
+    def test_windows_runtime_python_path_and_extract(self):
+        import io
+        import tarfile
+        import tempfile
+        from unittest.mock import patch
+        import core.engine_installer as inst
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+
+            def fake_download(url, dest):
+                dest = Path(dest)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with tarfile.open(dest, "w:gz") as tar:
+                    payload = b"fake-python"
+                    info = tarfile.TarInfo("python/python.exe")
+                    info.size = len(payload)
+                    tar.addfile(info, io.BytesIO(payload))
+
+            with patch.object(inst, "is_windows", return_value=True), \
+                 patch.object(inst, "is_macos", return_value=False), \
+                 patch.object(inst._platform, "machine", return_value="AMD64"):
+                installer = inst.EngineInstaller(data_dir=data_dir, download=fake_download)
+                python = installer._ensure_runtime_python(lambda _m: None)
+                self.assertEqual(python.name, "python.exe")
+                self.assertTrue(python.is_file())
+
+    def test_venv_site_packages_windows_layout(self):
+        import tempfile
+        from core.engine_installer import EngineInstaller
+        with tempfile.TemporaryDirectory() as tmp:
+            venv = Path(tmp)
+            site = venv / "Lib" / "site-packages"
+            site.mkdir(parents=True)
+            self.assertEqual(EngineInstaller._venv_site_packages(venv), site)
+
+    def test_gpu_library_specs_and_notes(self):
+        from unittest.mock import patch
+        import core.cuda_support as cuda
+        gpu = cuda.NvidiaGpu(name="Quadro M5000M", compute_capability="5.2")
+        modern = cuda.NvidiaGpu(name="RTX 4070", compute_capability="8.9")
+        with patch.object(cuda.sys, "platform", "darwin"):
+            self.assertEqual(cuda.gpu_library_specs(modern), [])
+            self.assertIn("CPU", cuda.platform_gpu_note(modern))
+            self.assertIn("no NVIDIA CUDA", cuda.platform_gpu_note(modern))
+        with patch.object(cuda.sys, "platform", "win32"):
+            specs = cuda.gpu_library_specs(modern)
+            self.assertIn("nvidia-cublas-cu12", specs)
+            self.assertIn("nvidia-cudnn-cu12", specs)
+            with patch.object(cuda, "maxwell_runtime_supported_platform", return_value=False):
+                self.assertEqual(cuda.gpu_library_specs(gpu), [])
+                self.assertIn("Linux", cuda.platform_gpu_note(gpu))
+        with patch.object(cuda.sys, "platform", "linux"):
+            self.assertIn("nvidia-cublas-cu12", cuda.gpu_library_specs(modern))
+
+    def test_engine_installer_uses_platform_data_dir(self):
+        import tempfile
+        from unittest.mock import patch
+        import core.engine_installer as inst
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(inst, "get_data_dir", return_value=Path(tmp)):
+                self.assertEqual(inst.app_data_dir(), Path(tmp))
+                self.assertEqual(inst.fallback_packages_dir(), Path(tmp) / "engine_packages")
+
+
+class TestCrossPlatformHotkeyAndAutostart(unittest.TestCase):
+    def test_display_hotkey_labels(self):
+        from unittest.mock import patch
+        import core.platform as plat
+        cfg = AppConfig(hotkey_modifier="KEY_LEFTMETA", hotkey_key="KEY_R")
+        with patch.object(plat, "is_macos", return_value=True), patch.object(plat, "is_windows", return_value=False):
+            self.assertIn("Cmd", cfg.get_display_hotkey())
+        with patch.object(plat, "is_macos", return_value=False), patch.object(plat, "is_windows", return_value=True):
+            self.assertIn("Win", cfg.get_display_hotkey())
+        with patch.object(plat, "is_macos", return_value=False), patch.object(plat, "is_windows", return_value=False):
+            self.assertIn("Super", cfg.get_display_hotkey())
+
+    def test_frozen_macos_exec_command_uses_app_bundle(self):
+        import sys
+        from unittest.mock import patch
+        import core.autostart as autostart
+        fake_exe = "/Applications/FreeFlow.app/Contents/MacOS/freeflow"
+        with patch.object(sys, "frozen", True, create=True), \
+             patch.object(sys, "executable", fake_exe), \
+             patch.object(autostart, "is_macos", return_value=True), \
+             patch.object(autostart, "is_windows", return_value=False), \
+             patch.object(autostart, "is_linux", return_value=False):
+            cmd = autostart._get_exec_command(True)
+            self.assertIn("/usr/bin/open", cmd)
+            self.assertIn("FreeFlow.app", cmd)
+            self.assertIn("--minimized", cmd)
+
+    def test_macos_autostart_writes_plist_and_calls_launchctl(self):
+        import tempfile
+        from unittest.mock import patch, MagicMock
+        from pathlib import Path as _Path
+        import core.autostart as autostart
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(_Path, "home", return_value=_Path(tmp)), \
+                 patch.object(autostart, "_get_exec_command", return_value="/usr/bin/open -a /Applications/FreeFlow.app --args --autostart"), \
+                 patch.object(autostart.subprocess, "run", return_value=MagicMock(returncode=0)) as run_mock:
+                self.assertTrue(autostart._set_autostart_macos(True, False))
+                plist = _Path(tmp) / "Library" / "LaunchAgents" / "com.freeflow.app.plist"
+                self.assertTrue(plist.is_file())
+                calls = [c.args[0] for c in run_mock.call_args_list]
+                self.assertTrue(any("bootstrap" in " ".join(c) for c in calls))
+                self.assertTrue(autostart._set_autostart_macos(False, False))
+                self.assertFalse(plist.exists())
+
+    def test_windows_autostart_registry_run_key(self):
+        import sys
+        import types
+        from unittest.mock import patch
+        import core.autostart as autostart
+        values = {}
+        class FakeKey:
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        fake_winreg = types.SimpleNamespace(
+            HKEY_CURRENT_USER=0,
+            KEY_SET_VALUE=1,
+            REG_SZ=1,
+            OpenKey=lambda *a, **k: FakeKey(),
+            SetValueEx=lambda key, name, reserved, kind, value: values.__setitem__(name, value),
+            DeleteValue=lambda key, name: None,
+        )
+        with patch.dict(sys.modules, {"winreg": fake_winreg}), \
+             patch.object(autostart, "_get_exec_command", return_value='"C:\\FreeFlow\\freeflow.exe" --autostart'):
+            self.assertTrue(autostart._set_autostart_windows(True, False))
+            self.assertIn("FreeFlow", values)
+            self.assertIn("freeflow.exe", values["FreeFlow"])
+
+
+class TestCrossPlatformRecorderAndInjector(unittest.TestCase):
+    def test_recorder_windows_ffmpeg_fallback(self):
+        import tempfile
+        from unittest.mock import patch
+        from core.recorder import AudioRecorder
+        captured = {}
+        class FakeProc:
+            def __init__(self, cmd, **kwargs):
+                captured["cmd"] = cmd
+                captured["kwargs"] = kwargs
+            def poll(self):
+                return None
+            def send_signal(self, sig):
+                pass
+            def terminate(self):
+                pass
+            def kill(self):
+                pass
+            def wait(self, timeout=None):
+                return 0
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = AudioRecorder(output_path=os.path.join(tmp, "a.wav"))
+            with patch("core.recorder.is_windows", return_value=True), \
+                 patch("core.recorder.is_macos", return_value=False), \
+                 patch("core.recorder.is_linux", return_value=False), \
+                 patch("core.recorder.find_ffmpeg", return_value="C:/ffmpeg/bin/ffmpeg.exe"), \
+                 patch("core.recorder.subprocess.Popen", side_effect=FakeProc):
+                self.assertTrue(rec._start_native_fallback())
+                self.assertIn("dshow", captured["cmd"])
+                self.assertIn("audio=default", captured["cmd"])
+                self.assertIn("creationflags", captured["kwargs"])
+                rec._is_recording = False
+
+    def test_recorder_macos_ffmpeg_fallback(self):
+        import tempfile
+        from unittest.mock import patch
+        from core.recorder import AudioRecorder
+        captured = {}
+        class FakeProc:
+            def __init__(self, cmd, **kwargs):
+                captured["cmd"] = cmd
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = AudioRecorder(output_path=os.path.join(tmp, "a.wav"))
+            with patch("core.recorder.is_windows", return_value=False), \
+                 patch("core.recorder.is_macos", return_value=True), \
+                 patch("core.recorder.is_linux", return_value=False), \
+                 patch("core.recorder.find_ffmpeg", return_value="/opt/homebrew/bin/ffmpeg"), \
+                 patch("core.recorder.subprocess.Popen", side_effect=FakeProc):
+                self.assertTrue(rec._start_native_fallback())
+                self.assertIn("avfoundation", captured["cmd"])
+                self.assertIn(":default", captured["cmd"])
+                rec._is_recording = False
+
+    def test_recorder_macos_missing_backend_message(self):
+        import tempfile
+        from unittest.mock import patch
+        from core.recorder import AudioRecorder
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = AudioRecorder(output_path=os.path.join(tmp, "a.wav"))
+            from unittest.mock import MagicMock
+            rec.error_occurred = MagicMock()
+            with patch("core.recorder.is_windows", return_value=False), \
+                 patch("core.recorder.is_macos", return_value=True), \
+                 patch("core.recorder.is_linux", return_value=False), \
+                 patch("core.recorder.find_ffmpeg", return_value=None):
+                self.assertFalse(rec._start_native_fallback())
+                message = rec.error_occurred.emit.call_args[0][0]
+                self.assertIn("Microphone", message)
+
+    def test_injector_macos_pbcopy_fallback(self):
+        import sys
+        import types
+        from unittest.mock import patch
+        import core.injector as injector
+        calls = []
+        class FakePopen:
+            def __init__(self, args, **kwargs):
+                calls.append(args)
+                self.returncode = 0
+            def communicate(self, input=None, timeout=None):
+                return (b"", b"")
+        class BadPyperclip:
+            @staticmethod
+            def copy(text):
+                raise RuntimeError("no clipboard")
+        with patch.object(injector, "is_linux", return_value=False), \
+             patch.object(injector, "is_macos", return_value=True), \
+             patch.object(injector, "is_windows", return_value=False), \
+             patch.dict(sys.modules, {"pyperclip": BadPyperclip}), \
+             patch.object(injector.shutil, "which", side_effect=lambda name: "/usr/bin/pbcopy" if name == "pbcopy" else None), \
+             patch.object(injector.subprocess, "Popen", FakePopen):
+            self.assertTrue(injector.TextInjector().copy_to_clipboard("hello"))
+            self.assertIn(["pbcopy"], calls)
+
+
+class TestSavedRecordingRetryFlow(unittest.TestCase):
+    """Last recording is kept after success; Alt+Shift+R replays it repeatedly."""
+
+    def setUp(self):
+        import tempfile
+        from core import recording_store
+        self.tmp = tempfile.TemporaryDirectory()
+        self._old_xdg = os.environ.get("XDG_CACHE_HOME")
+        os.environ["XDG_CACHE_HOME"] = self.tmp.name
+        recording_store.reset_session_state()
+
+    def tearDown(self):
+        from core import recording_store
+        recording_store.reset_session_state()
+        if self._old_xdg is None:
+            os.environ.pop("XDG_CACHE_HOME", None)
+        else:
+            os.environ["XDG_CACHE_HOME"] = self._old_xdg
+        self.tmp.cleanup()
+
+    def _make_controller(self, show_hud=True):
+        from app import FreeFlowApplication
+        from core.transcriber import Transcriber
+
+        class _Hud:
+            def __init__(self):
+                self.states = []
+                self.errors = []
+                self.fallback = False
+
+            def set_state(self, state, message=None):
+                self.states.append((state, message))
+
+            def set_error(self, message="", error_details="", recovery_available=False):
+                self.errors.append((message, error_details, recovery_available))
+
+            def set_fallback_hint(self):
+                self.fallback = True
+
+        class _Tray:
+            def __init__(self):
+                self.states = []
+                self.warnings = []
+                self.infos = []
+                self.errors = []
+
+            def set_state(self, state):
+                self.states.append(state)
+
+            def notify_warning(self, msg):
+                self.warnings.append(msg)
+
+            def notify_error(self, msg):
+                self.errors.append(msg)
+
+            def notify_info(self, msg):
+                self.infos.append(msg)
+
+            def set_recovery_audio_available(self, available, duration=0.0):
+                pass
+
+        class _Window:
+            def __init__(self):
+                self.states = []
+
+            def set_app_state(self, state):
+                self.states.append(state)
+
+            def set_recovery_audio_available(self, available, duration=0.0):
+                pass
+
+        class _Injector:
+            def __init__(self):
+                self.texts = []
+
+            def inject_or_clipboard(self, text):
+                self.texts.append(text)
+                return True, "injected"
+
+        class _History:
+            def __init__(self):
+                self.entries = []
+
+            def add_entry(self, text, duration):
+                self.entries.append((text, duration))
+
+        class _Recorder:
+            is_recording = False
+
+        cfg = AppConfig(
+            engine="groq", groq_api_key="gsk_test", show_hud=show_hud,
+            format_text=False, cleanup_enabled=False, output_style="native",
+        )
+        controller = FreeFlowApplication.__new__(FreeFlowApplication)
+        controller.config = cfg
+        controller.history = _History()
+        controller.injector = _Injector()
+        controller.hud = _Hud()
+        controller.tray = _Tray()
+        controller.main_window = _Window()
+        controller.recorder = _Recorder()
+        controller._transcriber = None
+        controller._current_groq_worker = None
+        controller._current_retranscribe_worker = None
+        controller._recovery_audio_path = None
+        controller._recovery_audio_duration = 0.0
+        controller._recovery_audio_available = False
+        controller._last_error = None
+        controller._fallback_active = False
+        return controller
+
+    def test_successful_transcription_keeps_saved_recording(self):
+        from core import recording_store
+        path = recording_store.last_recording_path()
+        _write_synthetic_wav(path, [(0.4, "tone")])
+        size_before = path.stat().st_size
+        controller = self._make_controller()
+        controller._on_transcription_completed("hello world", 0.4)
+        self.assertTrue(path.is_file(), "successful dictation must keep the saved recording")
+        self.assertTrue(recording_store.has_recording())
+        self.assertEqual(path.stat().st_size, size_before)
+        self.assertEqual(controller.history.entries, [("hello world", 0.4)])
+        self.assertEqual(controller.injector.texts, ["hello world"])
+        self.assertEqual(controller.hud.states[-1][0], "done")
+
+    def test_retry_works_after_success_and_keeps_recording(self):
+        from unittest.mock import patch
+        from core import recording_store
+        path = recording_store.last_recording_path()
+        _write_synthetic_wav(path, [(0.4, "tone")])
+        controller = self._make_controller()
+        controller._on_transcription_completed("first pass", 0.4)
+        self.assertTrue(recording_store.has_recording())
+
+        created = []
+
+        class _Sig:
+            def __init__(self):
+                self.cbs = []
+
+            def connect(self, cb):
+                self.cbs.append(cb)
+
+        class _FakeWorker:
+            def __init__(self, config, audio_path, transcriber=None):
+                self.config = config
+                self.audio_path = audio_path
+                self.completed = _Sig()
+                self.error = _Sig()
+                self.started = False
+                created.append(self)
+
+            def start(self):
+                self.started = True
+
+            def isRunning(self):
+                return False
+
+        with patch("app.RetranscribeWorker", _FakeWorker):
+            controller.on_retranscribe()
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].audio_path, str(path))
+        self.assertTrue(created[0].started)
+        self.assertEqual(controller.hud.states[-1], ("transcribing", "Retrying transcription..."))
+        self.assertEqual(controller.tray.states[-1], "transcribing")
+
+        # Simulate the retranscribe worker completing.
+        controller._on_retranscribe_completed("second pass", 0.4)
+        self.assertTrue(path.is_file(), "retranscribe must not delete the saved recording")
+        self.assertTrue(recording_store.has_recording())
+        self.assertEqual(controller.injector.texts, ["first pass", "second pass"])
+
+    def test_retry_without_recording_shows_clear_message(self):
+        from core import recording_store
+        controller = self._make_controller()
+        self.assertFalse(recording_store.has_recording())
+        controller.on_retranscribe()
+        self.assertEqual(controller.hud.states[-1], ("done", "No saved recording"))
+        self.assertIn("No saved recording", controller.tray.warnings)
+        self.assertEqual(controller.injector.texts, [])
+
+    def test_repeated_retries_keep_saved_recording(self):
+        from unittest.mock import patch
+        from core import recording_store
+        path = recording_store.last_recording_path()
+        _write_synthetic_wav(path, [(0.4, "tone")])
+        controller = self._make_controller()
+
+        class _Sig:
+            def __init__(self):
+                self.cbs = []
+
+            def connect(self, cb):
+                self.cbs.append(cb)
+
+        created = []
+
+        class _FakeWorker:
+            def __init__(self, config, audio_path, transcriber=None):
+                self.audio_path = audio_path
+                self.completed = _Sig()
+                self.error = _Sig()
+                created.append(self)
+
+            def start(self):
+                pass
+
+            def isRunning(self):
+                return False
+
+        with patch("app.RetranscribeWorker", _FakeWorker):
+            for i in range(3):
+                controller.on_retranscribe()
+                controller._on_retranscribe_completed(f"try {i}", 0.4)
+                self.assertTrue(path.is_file())
+                self.assertTrue(recording_store.has_recording())
+        self.assertEqual(len(created), 3)
+        self.assertEqual(controller.injector.texts, ["try 0", "try 1", "try 2"])
 
 
 if __name__ == "__main__":

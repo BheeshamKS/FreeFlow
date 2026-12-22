@@ -23,8 +23,25 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+# Load any user-folder speech engine packages installed by the automatic installer
+try:
+    from core.engine_installer import configure_sys_path as _configure_engine_path
+    _configure_engine_path()
+except Exception:
+    pass
+
+# Load CUDA libraries from nvidia pip wheels before faster-whisper/ctranslate2
+# is imported anywhere in the app.
+try:
+    from core.cuda_support import configure_cuda_libraries as _configure_cuda_libs
+    _configure_cuda_libs()
+except Exception:
+    pass
+
+from core.platform import get_log_file, get_recovery_audio_path, is_linux
+
 # Setup logging to both console and user log file
-LOG_FILE = str(Path(tempfile.gettempdir()) / "freeflow.log")
+LOG_FILE = str(get_log_file())
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] (%(name)s) %(message)s",
@@ -53,7 +70,6 @@ from core.transcriber import Transcriber, TranscriptionError, create_transcriber
 from core.history import HistoryManager
 from core.hotkey import HotkeyListener, format_hotkey_combo
 from core.injector import TextInjector
-from core.platform import get_recovery_audio_path, is_linux
 from core.recorder import AudioRecorder
 from core.retranscribe import RetranscribeWorker
 from core.single_instance import SingleInstanceGuard
@@ -400,12 +416,9 @@ class FreeFlowApplication(QObject):
         except Exception as e:
             logger.warning(f"Text conversion failed ({e}); using raw text.")
 
-        # Mark recovery audio as successfully transcribed and delete the saved recording
+        # Clear the error-bubble retry affordance, but keep the saved recording on
+        # disk. New recordings replace it, and Alt+Shift+R can replay it at any time.
         self._set_recovery_state(False)
-        try:
-            recording_store.mark_success()
-        except Exception as e:
-            logger.debug(f"Saved recording cleanup skipped: {e}")
 
         # Save to history
         self.history.add_entry(finalized_text, duration)
@@ -576,6 +589,21 @@ class FreeFlowApplication(QObject):
             self.tray.notify_warning(message)
             return
 
+        if getattr(self, "recorder", None) is not None and self.recorder.is_recording:
+            message = "Recording in progress"
+            if self.config.show_hud:
+                self.hud.set_state("done", message=message)
+            self.tray.notify_warning(message)
+            return
+
+        existing = getattr(self, "_current_retranscribe_worker", None)
+        try:
+            if existing is not None and existing.isRunning():
+                logger.info("Retranscribe already running; ignoring repeated hotkey.")
+                return
+        except Exception:
+            pass
+
         saved_path = str(recording_store.last_recording_path())
         duration = recording_store.recording_duration(saved_path) or self._recovery_audio_duration
         logger.info(f"Retranscribing saved recording ({duration:.2f}s)...")
@@ -593,11 +621,7 @@ class FreeFlowApplication(QObject):
         self._current_retranscribe_worker.start()
 
     def _on_retranscribe_completed(self, finalized_text: str, duration: float):
-        """Inject retranscribed text through the normal dictation path, then delete the saved file."""
-        try:
-            recording_store.mark_success()
-        except Exception as e:
-            logger.debug(f"Saved recording cleanup skipped: {e}")
+        """Inject retranscribed text and keep the saved recording for more retries."""
         self._on_transcription_completed(finalized_text, duration)
 
     def _set_recovery_state(self, available: bool, duration: float = 0.0):

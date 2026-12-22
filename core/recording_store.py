@@ -1,11 +1,12 @@
 """
 FreeFlow Saved Recording Store
 Manages the last recorded WAV file (`~/.cache/freeflow/last_recording.wav`):
-permissions, existence checks, retention cleanup, and success cleanup.
+permissions, existence checks and retention cleanup.
 
-The file is written while recording by `core.recorder`, kept when a
-transcription fails, and deleted only after the next successful transcription
-or when it is older than the retention period.
+`core.recorder` streams each new recording to this single fixed file, so each
+finished recording replaces the previous one. The file is kept after both
+successful and failed dictation so the retranscribe hotkey can replay it at any
+time. Only explicit cleanup, a new recording, or the retention limit removes it.
 """
 
 import logging
@@ -14,6 +15,8 @@ import time
 import wave
 from pathlib import Path
 from typing import Optional, Set, Union
+
+from core.platform import get_cache_dir
 
 logger = logging.getLogger("FreeFlow.RecordingStore")
 
@@ -31,9 +34,13 @@ _session_succeeded: Set[str] = set()
 
 
 def cache_dir() -> Path:
-    """Return `~/.cache/freeflow` (or `$XDG_CACHE_HOME/freeflow`), created with 0700."""
-    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
-    base = (Path(xdg) / "freeflow") if xdg else (Path.home() / ".cache" / "freeflow")
+    """Return the per-platform FreeFlow cache folder, created with 0700.
+
+    Linux keeps ~/.cache/freeflow (or $XDG_CACHE_HOME/freeflow).
+    Windows uses %LOCALAPPDATA%/FreeFlow/cache and macOS uses
+    ~/Library/Caches/FreeFlow.
+    """
+    base = get_cache_dir()
     base.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
     try:
         os.chmod(base, DIR_MODE)
@@ -78,9 +85,10 @@ def note_transcription_success(path: Optional[Union[str, Path]] = None) -> None:
 
 
 def mark_success(path: Optional[Union[str, Path]] = None) -> bool:
-    """Delete the saved recording after a successful transcription.
+    """Explicitly delete the saved recording (legacy helper, not used by the app).
 
-    Returns True when the file is gone (deleted or already absent).
+    Dictation success no longer calls this, so the last recording stays on disk
+    for Alt+Shift+R retries. Returns True when the file is gone.
     """
     p = _resolve_path(path)
     note_transcription_success(p)
