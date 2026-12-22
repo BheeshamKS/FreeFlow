@@ -1,15 +1,45 @@
 # Changelog
 
-All notable changes to **FreeFlow for Linux** will be documented in this file.
+All notable changes to **FreeFlow** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [1.3.0] - 2026-12-21
+## [1.3.1] - 2026-12-22
 
 ### Added
+- **Windows and macOS Support**: Complete platform implementations for Windows 10/11 and macOS 11+ while Linux behaviour stays the same.
+  - Platform config, history, cache, model, recording, engine data and log paths in `core/platform.py`.
+  - Native hotkeys on Windows and macOS through `pynput`, with platform labels (`Win`, `Cmd`, `Super`) and macOS permission guidance.
+  - Recording fallback uses DirectShow on Windows (with Ctrl+Break stop) and AVFoundation on macOS. FFmpeg is found in the app bundle or on PATH.
+  - Autostart uses the Windows Run key and a macOS LaunchAgent with `launchctl bootstrap`/`bootout`.
+  - HUD window flags use `WS_EX_NOACTIVATE` on Windows and `Qt.Tool` on macOS. Linux KWin scripts, caption match, focus restore and injection are unchanged.
+  - Packaging builds Windows (`FreeFlow-Setup-Windows.exe`, `FreeFlow-windows-x64.zip`) and macOS (`FreeFlow-<version>-macOS.dmg`, `FreeFlow-<version>-macOS-universal.tar.gz`) next to the Linux packages.
+- **GPU Detection and Maxwell GPU Runtime**: FreeFlow detects CPU cores, RAM and CUDA support and recommends a model for the hardware. On Linux x86_64 Maxwell GPUs (compute 5.0/5.2, glibc 2.39+) it installs a private Python 3.12 runtime, the Maxwell CTranslate2 wheel and CUDA libraries under `~/.local/share/freeflow`. Windows adds the NVIDIA cuBLAS/cuDNN/nvrtc pip libraries. macOS and non-Linux Maxwell GPUs use the CPU with a clear reason.
+- **Automatic Offline Engine Install**: Choosing Offline in Preferences downloads the right standalone Python 3.12 runtime and installs `faster-whisper` and its libraries automatically on Linux, Windows and macOS (x86_64 and arm64). No manual pip or Python step is needed.
+- **Saved Recording and Retranscribe**: Every finished recording is saved to `last_recording.wav` and replaces the previous one. `Alt+Shift+R` always retranscribes the last saved recording, works after success and for repeated retries, and never deletes the saved audio.
+- **Tests**: Platform-mocked Windows and macOS tests, GPU and installer tests, and saved-recording retry tests.
+
+---
+
+## [1.3.0] - 2026-12-21
+
+### Fixed
+- **Alt+Shift+R last-recording replay**: Every finished recording now stays in `last_recording.wav` after both successful and failed dictation (new recordings replace the old one). The app no longer deletes the saved recording on success or after a retry, so Alt+Shift+R works from any state and repeated retries work. With no saved recording the HUD shows `No saved recording`. The hotkey listener, signal wiring and HUD states were checked; the deletion in the success and retranscribe-complete paths was the cause.
+
+### Added
+- **Windows and macOS Support**: Real Windows and macOS implementations for every OS-specific part, with Linux behaviour unchanged.
+  - Platform paths for config, history, cache, models, recordings, engine data and logs in `core/platform.py` (`%APPDATA%/FreeFlow`, `%LOCALAPPDATA%/FreeFlow/cache`, `~/Library/Application Support/FreeFlow`, `~/Library/Caches/FreeFlow`, `%TEMP%/freeflow.log`).
+  - Hotkeys use evdev on Linux and pynput on Windows/macOS, with macOS Accessibility and Input Monitoring messages and platform display labels (Cmd/Win/Super).
+  - Recording fallback uses ffmpeg DirectShow on Windows (clean Ctrl+Break stop) and ffmpeg AVFoundation on macOS; clear microphone permission errors. FFmpeg discovery checks the app bundle and common platform paths.
+  - Autostart uses the Windows Run key and macOS LaunchAgent with `launchctl bootstrap`/`bootout`.
+  - HUD uses a Windows `WS_EX_NOACTIVATE` tool window and a macOS `Qt.Tool` panel; Linux Wayland KWin scripts, caption match and focus restore are unchanged.
+  - Clipboard fallback on Windows via PowerShell `Set-Clipboard`.
+- **Cross-Platform Offline Engine Auto-Install**: The private Python 3.12 runtime downloads the right build for Linux, Windows and macOS (x86_64 and arm64). Windows installs `faster-whisper`, stock CTranslate2 and the NVIDIA cuBLAS/cuDNN/nvrtc pip libraries. macOS uses CPU-only and shows a clear note (no CUDA). Maxwell GPUs outside Linux x86_64 use CPU with a clear reason.
+- **Packaging and Builds**: `packaging/freeflow.spec` reads `core/version.py`, bundles the GPU worker and platform hidden imports; `packaging/macos/make_icns.sh` creates the macOS icon; workflows build Linux (.deb, .AppImage, .tar.gz), Windows (`FreeFlow-Setup-Windows.exe`, zip) and macOS (DMG, tar.gz).
+- **Platform-Mocked Tests**: Windows and macOS path, runtime URL, CUDA spec, FFmpeg, autostart and hotkey display logic tested on Linux offscreen.
 - **Transcriber Interface (`core/transcriber.py`)**: Shared `Transcriber` base class, typed `TranscriptionError` with kinds (`network`, `auth`, `too_large`, `model_missing`, `unknown`), `GroqTranscriber` backend using the existing Groq logic, and a `create_transcriber(config)` factory. Unknown or missing `engine` values fall back to Groq; missing offline engine or model raises `kind="model_missing"` instead of crashing the app.
 - **Optional Light Cleanup (`core/cleanup.py`)**: Dependency-free `clean_text()` removes `um` / `uh` fillers and fixes basic sentence capitalization when `cleanup_enabled` is on (default off).
 - **New Config Fields**: `engine`, `local_model`, `vad_filter`, `fallback_enabled`, `output_style`, `custom_vocabulary`, `retranscribe_hotkey`, `recording_retention_hours`, and `cleanup_enabled`, all with safe defaults so old config files still load.

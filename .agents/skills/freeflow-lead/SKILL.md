@@ -57,6 +57,20 @@ In **every prompt and user task**, the agent must systematically activate, consu
 - **Wayland HUD Regression Guard**: `is_hud_caption`, the `FreeFlow HUD` prefix match in both KWin scripts, focus restore and injector behavior are unchanged from 1.2.4.
 - **Quality Gate**: 126 automated unit and integration tests passing offscreen; offscreen renders verified for Settings, onboarding steps and HUD states; hardware recommendation verified as `small.en` on 8 cores / 15.5 GB RAM with no CUDA.
 
+#### Version 1.3.0 (2026-12-21) — Cross-Platform Windows/macOS Support
+- Added real Windows and macOS implementations for paths, hotkeys, injection, clipboard, recording fallback, HUD window flags, autostart, FFmpeg discovery and log paths while keeping Linux code paths unchanged.
+- Offline engine auto-install works on Linux, Windows and macOS with per-OS standalone Python 3.12 runtime URLs and Windows CUDA pip libraries; macOS and non-Linux Maxwell use CPU with a clear note.
+- Packaging: spec reads version and bundles the GPU worker; macOS icns script; Windows/macOS/Linux workflow artifacts.
+- Platform-mocked tests added; verify with `QT_QPA_PLATFORM=offscreen .venv/bin/python3 -m unittest tests/test_features.py`. Windows and macOS runtime/build paths are untested on real hardware until CI or a user machine runs them.
+
+#### Version 1.3.1 (2026-12-22) — Cross-Platform Release, GPU/Maxwell Runtime, Auto-Install & Recording Retry
+- **Windows and macOS Support**: Platform paths, hotkeys, recording fallback (DirectShow/AVFoundation), autostart (Run key/LaunchAgent), HUD flags, injection fallback and packaging builds. Linux Wayland behaviour is unchanged.
+- **GPU Detection and Maxwell Runtime**: Verified CUDA probe, model recommendation, private Linux Maxwell runtime and Windows CUDA pip libraries; macOS uses CPU with a clear note.
+- **Automatic Offline Engine Install**: Standalone Python 3.12 runtime and `faster-whisper` install on Linux, Windows and macOS without manual steps.
+- **Recording Safety**: Every finished recording is kept in `last_recording.wav`; `Alt+Shift+R` always retranscribes the last saved recording and never deletes it.
+- **Release Workflow**: Linux and Windows jobs gate the release. The macOS job is allowed to fail without blocking publishing.
+- **Quality Gate**: Full offscreen test suite passes; Windows and macOS are built by GitHub Actions and were not verified on real hardware.
+
 #### Version 1.2.4 (2026-12-21) — Wayland HUD Position/Focus & Reliable Text Injection
 - **Wayland HUD Position & Focus (KDE Plasma)**:
   - KWin reports the HUD caption as `FreeFlow HUD — FreeFlow`. The KWin helper scripts now match the `FreeFlow HUD` caption prefix, so the bubble moves to the bottom center, stays above other windows, and keeps keyboard focus on the user's previous window.

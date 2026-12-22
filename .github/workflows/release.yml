@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v1.1.0)'
+        description: 'Release Tag (e.g. v1.3.1)'
         required: true
-        default: 'v1.1.0'
+        default: 'v1.3.1'
 
 permissions:
   contents: write
@@ -52,7 +52,7 @@ jobs:
           RELEASE_VER="${GITHUB_REF_NAME#v}"
           [ -z "$RELEASE_VER" ] && RELEASE_VER="${{ github.event.inputs.tag_name }}"
           RELEASE_VER="${RELEASE_VER#v}"
-          ./packaging/build_deb.sh "${RELEASE_VER:-1.3.0}"
+          ./packaging/build_deb.sh "${RELEASE_VER:-1.3.1}"
 
       - name: Generate AppImage & Portable Tarball
         run: |
@@ -60,7 +60,7 @@ jobs:
           RELEASE_VER="${GITHUB_REF_NAME#v}"
           [ -z "$RELEASE_VER" ] && RELEASE_VER="${{ github.event.inputs.tag_name }}"
           RELEASE_VER="${RELEASE_VER#v}"
-          ./packaging/build_appimage.sh "${RELEASE_VER:-1.3.0}"
+          ./packaging/build_appimage.sh "${RELEASE_VER:-1.3.1}"
 
       - name: Upload Linux Artifacts
         uses: actions/upload-artifact@v4
@@ -124,6 +124,8 @@ jobs:
   build-macos:
     name: Build macOS
     runs-on: macos-latest
+    # macOS is allowed to fail without blocking the Linux/Windows release.
+    continue-on-error: true
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -146,6 +148,8 @@ jobs:
 
       - name: Build macOS App Bundle
         run: |
+          chmod +x packaging/macos/make_icns.sh
+          ./packaging/macos/make_icns.sh
           pyinstaller packaging/freeflow.spec --distpath dist --workpath build -y
 
       - name: Package macOS DMG
@@ -154,7 +158,7 @@ jobs:
           RELEASE_VER="${GITHUB_REF_NAME#v}"
           [ -z "$RELEASE_VER" ] && RELEASE_VER="${{ github.event.inputs.tag_name }}"
           RELEASE_VER="${RELEASE_VER#v}"
-          ./packaging/macos/build_dmg.sh "${RELEASE_VER:-1.3.0}"
+          ./packaging/macos/build_dmg.sh "${RELEASE_VER:-1.3.1}"
 
       - name: Upload macOS Artifacts
         uses: actions/upload-artifact@v4
@@ -162,7 +166,7 @@ jobs:
           name: macos-artifacts
           path: |
             dist/*.dmg
-            dist/*.tar.gz
+            dist/*macOS*.tar.gz
 
   # ============================================================================
   # 4. Publish Release to GitHub
@@ -170,6 +174,8 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [build-linux, build-windows, build-macos]
+    # Publish when Linux and Windows succeed; macOS is optional and honest in its own job.
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Create Release Directory
@@ -189,6 +195,7 @@ jobs:
 
       - name: Download macOS Artifacts
         uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           name: macos-artifacts
           path: release_assets/

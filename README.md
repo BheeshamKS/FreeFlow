@@ -29,7 +29,7 @@ FreeFlow is a high-speed, native voice-to-text dictation application.
 - **Microphone Selection**: Choose any physical, USB, Bluetooth, or virtual input device directly in Preferences with real-time hardware scanning.
 - **Automated Self-Updating**: Automatically checks GitHub Releases on startup with Auto-Update and Ask Before Updating modes—never requires manual re-downloading.
 - **Minimalist HUD**: Floating waveform capsule with real-time audio visualization while speaking.
-- **Optional Offline Engine**: Groq works out of the box. Install `faster-whisper` to use local Whisper models, with a hardware-based model recommendation, model download manager and automatic local fallback after a Groq network, auth or too-large error.
+- **Optional Offline Engine**: Groq works out of the box. Pick **Offline** in Preferences and FreeFlow installs `faster-whisper` and the GPU libraries automatically on Linux, Windows and macOS. It picks a model for your hardware and can fall back to it after a Groq network, auth or too-large error.
 - **Long Recording Safety**: Recordings stream to disk while you speak. Failed transcriptions keep the audio, and `Alt+Shift+R` retries the saved recording. Large Groq uploads are encoded to FLAC and split under the 25 MB limit.
 - **Roman Urdu / Hinglish Output**: Choose Native script, Roman Urdu or Hinglish in Preferences. Conversion uses Groq when an API key is set, and offline rules otherwise.
 - **Private & Lightweight**: 0% idle CPU usage and 100% private local history stored on your device.
@@ -48,6 +48,8 @@ FreeFlow is a high-speed, native voice-to-text dictation application.
 ## Installation
 
 Choose whether to download a ready-to-run pre-built installer or install from source using a terminal command:
+
+One install path per platform: download the installer for your OS, or run the single setup command. Nothing else needs to be installed by hand. Python packages, PortAudio, FFmpeg fallback and the offline engine are installed or downloaded by FreeFlow.
 
 ### Option 1: Download Pre-Built Installers (Easiest)
 
@@ -122,24 +124,36 @@ sudo usermod -aG input $USER
 ```
 > If newly added to the `input` group, log out and log back in to apply changes.
 
-### macOS (Accessibility Permissions)
-macOS requires Accessibility permissions for global shortcut detection and text injection. If prompted, grant permission in:
-> **System Settings → Privacy & Security → Accessibility**
+### macOS (Permissions)
+macOS asks for permissions the first time. Grant them in:
+> **System Settings → Privacy & Security → Accessibility** (global hotkey and text injection)
+> **System Settings → Privacy & Security → Input Monitoring** (global hotkey)
+> **System Settings → Privacy & Security → Microphone** (recording)
 
 ### Windows
-Runs out of the box with standard user permissions. Windows 11 on ARM is supported via built-in x64 emulation.
+Runs out of the box with standard user permissions. Allow microphone access in **Settings → Privacy → Microphone** if Windows blocks it. Windows 11 on ARM is supported via built-in x64 emulation.
 
-### Offline Engine (Optional)
-FreeFlow runs with Groq only and needs no extra packages. To use local models, install the optional engine in the project virtual environment:
+### Offline Engine (Optional, Installs Automatically)
+FreeFlow runs with Groq only and needs no extra packages. To use local models, open Preferences -> Engine, pick Offline (local models) and download the recommended model. FreeFlow installs the engine itself; you do not run pip or install Python:
 
-```bash
-.venv/bin/pip install faster-whisper
-```
+- **Linux**: `faster-whisper` is installed into the app or a user folder. Maxwell NVIDIA GPUs (compute 5.0/5.2, glibc 2.39+, x86_64) get a private Python 3.12 runtime, the Maxwell CTranslate2 wheel and CUDA libraries under `~/.local/share/freeflow`.
+- **Windows**: FreeFlow downloads a standalone Python 3.12 runtime into `%LOCALAPPDATA%/FreeFlow/runtime`, installs `faster-whisper`, and adds the NVIDIA CUDA pip libraries (`cublas`, `cudnn`, `nvrtc`) for modern NVIDIA GPUs. Maxwell GPUs have no Windows CTranslate2 build, so FreeFlow uses the CPU and says so in the recommendation.
+- **macOS**: FreeFlow downloads a standalone Python 3.12 runtime into `~/Library/Application Support/FreeFlow/runtime` and installs the CPU engine. macOS has no NVIDIA CUDA support, so FreeFlow uses the CPU and says so in the recommendation.
 
-Open Preferences -> Engine, pick Offline (local models), and download the recommended model. Models live in `~/.cache/freeflow/models`. Downloads start only when you click Download. On this machine the app detects CPU cores, RAM and CUDA support, and recommends `small.en` (or `small` for Urdu/Hinglish). Keep `small` or larger for Roman Urdu and Hinglish output.
+Models live in the platform cache folder: `~/.cache/freeflow/models` on Linux, `%LOCALAPPDATA%/FreeFlow/cache/models` on Windows, and `~/Library/Caches/FreeFlow/models` on macOS. Downloads start only when you click Download. FreeFlow detects CPU cores, RAM and CUDA support, and recommends the best model for the machine. Keep `small` or larger for Roman Urdu and Hinglish output.
+
+### Config, Data and Log Paths
+| Item | Linux | Windows | macOS |
+|---|---|---|---|
+| Config and history | `~/.config/freeflow` | `%APPDATA%/FreeFlow` | `~/Library/Application Support/FreeFlow` |
+| Cache and models | `~/.cache/freeflow` | `%LOCALAPPDATA%/FreeFlow/cache` | `~/Library/Caches/FreeFlow` |
+| Optional engine data | `~/.local/share/freeflow` | `%LOCALAPPDATA%/FreeFlow` | `~/Library/Application Support/FreeFlow` |
+| Log file | `/tmp/freeflow.log` | `%TEMP%/freeflow.log` | `/tmp/freeflow.log` |
 
 ### Long Recording Safety and Retry
-While you record, audio streams to `~/.cache/freeflow/last_recording.wav` (owner-only permissions). If a transcription fails, the file is kept and the HUD shows `Saved. Alt+Shift+R to retry`. Press the retranscribe hotkey (`Alt+Shift+R` by default) to send the saved audio through the current engine. If fallback is enabled and a local model is ready, a Groq network, auth or too-large error runs the local model and the HUD shows `Using offline model`.
+While you record, audio streams to `last_recording.wav` in the platform cache folder above (owner-only permissions). If a transcription fails, the file is kept and the HUD shows `Saved. Alt+Shift+R to retry`. Press the retranscribe hotkey (`Alt+Shift+R` by default) to send the saved audio through the current engine. If fallback is enabled and a local model is ready, a Groq network, auth or too-large error runs the local model and the HUD shows `Using offline model`.
+
+Large Groq uploads use FFmpeg for FLAC when it is present in the app bundle or on PATH; otherwise FreeFlow uploads WAV and splits the file as needed.
 
 ### Roman Urdu / Hinglish Output
 FreeFlow can type Pakistani Urdu and Hinglish in Latin letters (WhatsApp style) with the **Output style** setting (Native script / Roman Urdu / Hinglish). With a Groq API key, a Groq Llama model converts the transcript. Without a key, a built-in rule converter changes Devanagari to Latin script.
@@ -164,6 +178,27 @@ We welcome community contributions, bug reports, and feedback!
 4. Push to your fork and submit a Pull Request.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for full guidelines.
+
+### Building Windows and macOS Installers
+Installers are built by `.github/workflows/release.yml` for every `v*` tag:
+
+- **Windows** (`windows-latest`, Python 3.12 x64): PyInstaller with `packaging/freeflow.spec`, then Inno Setup `packaging/windows/freeflow.iss`. Produces `FreeFlow-Setup-Windows.exe` and `FreeFlow-windows-x64.zip`.
+- **macOS** (`macos-latest`, Python 3.12): `packaging/macos/make_icns.sh`, PyInstaller `packaging/freeflow.spec` (`FreeFlow.app`), then `packaging/macos/build_dmg.sh`. Produces `FreeFlow-<version>-macOS.dmg` and `FreeFlow-<version>-macOS-universal.tar.gz`.
+- **Linux** (`ubuntu-22.04`): PyInstaller, `packaging/build_deb.sh` and `packaging/build_appimage.sh`. Produces `.deb`, `.AppImage` and `.tar.gz`.
+
+To build locally on Windows or macOS, run in the repo root after installing Python 3.12:
+
+```powershell
+pip install -r requirements.txt pyinstaller
+pyinstaller packaging/freeflow.spec --distpath dist --workpath build -y
+```
+
+```bash
+pip install -r requirements.txt pyinstaller
+./packaging/macos/make_icns.sh
+pyinstaller packaging/freeflow.spec --distpath dist --workpath build -y
+./packaging/macos/build_dmg.sh 1.3.1
+```
 
 ---
 
