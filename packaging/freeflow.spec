@@ -1,13 +1,30 @@
 # -*- mode: python ; coding: utf-8 -*-
-import sys
 import os
+import re
+import sys
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 block_cipher = None
 
-# Collect assets
+
+def read_version():
+    try:
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+        text = open(os.path.join(root, 'core', 'version.py'), encoding='utf-8').read()
+        match = re.search(r'APP_VERSION\s*=\s*["\']([^"\']+)["\']', text)
+        if match:
+            return match.group(1)
+    except Exception:
+        pass
+    return '1.3.1'
+
+
+APP_VERSION = read_version()
+
+# Collect assets and the GPU worker script (launched as a separate file).
 datas = [
     ('../assets', 'assets'),
+    ('../core/maxwell_worker.py', 'core'),
 ]
 
 # Hidden imports tailored per platform
@@ -28,6 +45,10 @@ hiddenimports = [
     'pyperclip',
     'pyautogui',
     'plyer',
+    'core.engine_installer',
+    'core.cuda_support',
+    'core.maxwell_worker',
+    'core.platform',
 ]
 
 if sys.platform.startswith('linux'):
@@ -40,11 +61,13 @@ if sys.platform.startswith('linux'):
 elif sys.platform == 'win32':
     hiddenimports.extend([
         'pynput.keyboard._win32',
+        'pynput.mouse._win32',
         'plyer.platforms.win.notification',
     ])
 elif sys.platform == 'darwin':
     hiddenimports.extend([
         'pynput.keyboard._darwin',
+        'pynput.mouse._darwin',
         'plyer.platforms.macosx.notification',
     ])
 
@@ -70,7 +93,8 @@ exe_icon = None
 if sys.platform.startswith('win'):
     exe_icon = '../assets/icon.ico'
 elif sys.platform == 'darwin':
-    exe_icon = '../assets/icon.png'
+    icns = '../assets/icon.icns'
+    exe_icon = icns if os.path.isfile(os.path.join(os.path.dirname(__file__), icns)) else '../assets/icon.png'
 
 exe = EXE(
     pyz,
@@ -107,17 +131,16 @@ if sys.platform == 'darwin':
     app = BUNDLE(
         coll,
         name='FreeFlow.app',
-        icon='../assets/icon.png',
+        icon=exe_icon if exe_icon and exe_icon.endswith('.icns') else '../assets/icon.png',
         bundle_identifier='com.bheeshamks.freeflow',
         info_plist={
             'CFBundleName': 'FreeFlow',
             'CFBundleDisplayName': 'FreeFlow',
             'CFBundleIdentifier': 'com.bheeshamks.freeflow',
-            'CFBundleVersion': '1.1.0',
-            'CFBundleShortVersionString': '1.1.0',
+            'CFBundleVersion': APP_VERSION,
+            'CFBundleShortVersionString': APP_VERSION,
             'NSMicrophoneUsageDescription': 'FreeFlow requires microphone access for voice dictation.',
             'NSAppleEventsUsageDescription': 'FreeFlow requires accessibility control to type transcribed text into active applications.',
-            'LSUIElement': False,
             'NSHighResolutionCapable': True,
         }
     )

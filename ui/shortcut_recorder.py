@@ -207,7 +207,8 @@ class ShortcutRecorderWidget(QWidget):
             elif "CTRL" in mod:
                 label = "Ctrl"
             elif "META" in mod or "SUPER" in mod:
-                label = "Super"
+                from core.platform import is_macos, is_windows
+                label = "Cmd" if is_macos() else ("Win" if is_windows() else "Super")
             else:
                 label = ""
             if label and label not in parts:

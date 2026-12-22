@@ -18,7 +18,7 @@ from typing import List, Optional
 
 import numpy as np
 
-from core.platform import is_linux, is_macos, is_windows
+from core.platform import find_ffmpeg, is_linux, is_macos, is_windows
 from core.recording_store import DIR_MODE, FILE_MODE, last_recording_path
 
 # Safely attempt sounddevice import (may fail with OSError if PortAudio is not installed)
@@ -324,25 +324,29 @@ class AudioRecorder(QObject):
         self._subproc_wav_path = self._target_path or self._resolve_target_path()
         _ensure_parent_dir(self._subproc_wav_path)
 
+        ffmpeg = find_ffmpeg()
+
         if is_windows():
-            if shutil.which("ffmpeg"):
+            if ffmpeg:
+                device = os.environ.get("FFMPEG_AUDIO_DEV") or "audio=default"
                 cmd = [
-                    "ffmpeg",
+                    ffmpeg,
                     "-y",
                     "-f", "dshow",
-                    "-i", "audio=virtual-audio-capturer" if os.environ.get("FFMPEG_AUDIO_DEV") else "audio=default",
+                    "-i", device,
                     "-ar", str(self.sample_rate),
                     "-ac", str(self.channels),
                     self._subproc_wav_path
                 ]
                 engine_name = "ffmpeg (DirectShow)"
         elif is_macos():
-            if shutil.which("ffmpeg"):
+            if ffmpeg:
+                device = os.environ.get("FFMPEG_AUDIO_DEV") or ":default"
                 cmd = [
-                    "ffmpeg",
+                    ffmpeg,
                     "-y",
                     "-f", "avfoundation",
-                    "-i", ":default",
+                    "-i", device,
                     "-ar", str(self.sample_rate),
                     "-ac", str(self.channels),
                     self._subproc_wav_path
@@ -372,10 +376,10 @@ class AudioRecorder(QObject):
                     self._subproc_wav_path
                 ]
                 engine_name = "arecord (ALSA)"
-            elif shutil.which("ffmpeg"):
+            elif ffmpeg:
                 # FFmpeg pulse capture
                 cmd = [
-                    "ffmpeg",
+                    ffmpeg,
                     "-y",
                     "-f", "pulse",
                     "-i", "default",
@@ -387,9 +391,15 @@ class AudioRecorder(QObject):
 
         if not cmd:
             if is_windows():
-                err = "No audio recording backend found. Please install portaudio or ffmpeg."
+                err = (
+                    "No audio recording backend found. Windows needs PortAudio (sounddevice) or ffmpeg. "
+                    "Reinstall FreeFlow or allow microphone access in Settings > Privacy > Microphone."
+                )
             elif is_macos():
-                err = "No audio recording backend found. Run: brew install portaudio ffmpeg"
+                err = (
+                    "No audio recording backend found. Allow microphone access in System Settings > "
+                    "Privacy & Security > Microphone, then restart FreeFlow."
+                )
             else:
                 err = (
                     "No audio recording tool found. Please install libportaudio2:\n"
@@ -405,11 +415,17 @@ class AudioRecorder(QObject):
             if os.path.exists(self._subproc_wav_path):
                 os.remove(self._subproc_wav_path)
 
-            self._subproc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
-            )
+            popen_kwargs = {
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+            }
+            if is_windows():
+                # Own process group so Ctrl+Break can stop ffmpeg cleanly.
+                popen_kwargs["creationflags"] = (
+                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                )
+            self._subproc = subprocess.Popen(cmd, **popen_kwargs)
             self._is_recording = True
             logger.info(f"Native audio fallback recording started using {engine_name}.")
 
@@ -507,12 +523,27 @@ class AudioRecorder(QObject):
         # 2. Handle native subprocess recorder if active
         if self._subproc:
             try:
-                # Send SIGINT to arecord/parecord to finalize WAV headers
-                self._subproc.send_signal(signal.SIGINT)
-                try:
-                    self._subproc.wait(timeout=1.5)
-                except subprocess.TimeoutExpired:
-                    self._subproc.kill()
+                if is_windows():
+                    # Ctrl+Break lets ffmpeg finalize the WAV header, then terminate.
+                    try:
+                        self._subproc.send_signal(signal.CTRL_BREAK_EVENT)
+                    except Exception:
+                        self._subproc.terminate()
+                    try:
+                        self._subproc.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        self._subproc.terminate()
+                        try:
+                            self._subproc.wait(timeout=1.0)
+                        except subprocess.TimeoutExpired:
+                            self._subproc.kill()
+                else:
+                    # Send SIGINT to arecord/parecord/ffmpeg to finalize WAV headers
+                    self._subproc.send_signal(signal.SIGINT)
+                    try:
+                        self._subproc.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        self._subproc.kill()
             except Exception as e:
                 logger.debug(f"Subprocess termination notice: {e}")
             finally:

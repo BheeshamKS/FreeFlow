@@ -32,7 +32,7 @@ if command -v brew &>/dev/null; then
     brew install portaudio ffmpeg 2>/dev/null || true
     log_ok "Audio tools verified."
 else
-    log_warn "Homebrew not found. If audio capture encounters issues, install Homebrew from https://brew.sh and run 'brew install portaudio ffmpeg'."
+    log_warn "Homebrew not found. Python packages still install; FreeFlow works without Homebrew. Install portaudio/ffmpeg only if audio capture needs them."
 fi
 
 # 2. Check Python 3.10+

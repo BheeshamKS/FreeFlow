@@ -23,6 +23,8 @@ from typing import List, Optional, Sequence, Tuple
 import numpy as np
 from scipy.io import wavfile
 
+from core.platform import find_ffmpeg
+
 logger = logging.getLogger("FreeFlow.Chunker")
 
 # Groq direct-upload limit for the free tier (verified in Groq docs, 25 MB).
@@ -36,8 +38,8 @@ SILENCE_THRESHOLD_RATIO = 0.02
 
 
 def ffmpeg_available() -> bool:
-    """Return True when ffmpeg is on PATH."""
-    return shutil.which("ffmpeg") is not None
+    """Return True when ffmpeg is available on this platform."""
+    return find_ffmpeg() is not None
 
 
 def _make_transcription_error(kind: str, message: str):
@@ -65,10 +67,11 @@ def too_large_error(max_bytes: int = GROQ_MAX_UPLOAD_BYTES):
 
 def encode_to_flac(wav_path: str, output_path: Optional[str] = None, timeout: float = 120.0) -> Optional[str]:
     """Encode a WAV file to FLAC with ffmpeg. Returns the FLAC path or None."""
-    if not os.path.isfile(wav_path) or not ffmpeg_available():
+    ffmpeg = find_ffmpeg()
+    if not os.path.isfile(wav_path) or ffmpeg is None:
         return None
     out = output_path or (os.path.splitext(wav_path)[0] + ".flac")
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", wav_path, "-c:a", "flac", out]
+    cmd = [ffmpeg, "-y", "-loglevel", "error", "-i", wav_path, "-c:a", "flac", out]
     try:
         subprocess.run(cmd, check=True, capture_output=True, timeout=timeout)
     except Exception as e:

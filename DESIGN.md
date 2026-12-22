@@ -117,6 +117,16 @@ FreeFlow maintains identical design tokens, colors, and visual rhythm across:
 - **FreeFlow (Desktop)**: Linux (X11 & Wayland), Windows 10/11, macOS
 - **FreeFlow Pocket (Android)**: Jetpack Compose Material 3 theme (`Color.kt`, `Theme.kt`, `Type.kt`)
 
+### Desktop Platform Architecture
+
+- `core/platform.py` owns OS detection, standard paths (config, cache, data, log), the display hotkey label and FFmpeg discovery.
+- **Hotkeys**: evdev on Linux with pynput fallback; pynput on Windows and macOS. macOS needs Accessibility and Input Monitoring permission.
+- **Injection**: Linux keeps Wayland/uinput/X11 paths unchanged; Windows uses clipboard + Win32 Ctrl+V; macOS uses pbcopy + osascript Cmd+V.
+- **Recording**: sounddevice (PortAudio) is primary on all platforms. Native fallback is parecord/arecord/ffmpeg on Linux, ffmpeg DirectShow on Windows and ffmpeg AVFoundation on macOS.
+- **HUD**: Linux Wayland uses KWin scripts and caption prefix match; Linux X11 uses ToolTip. Windows uses WS_EX_NOACTIVATE tool window, macOS uses a Qt.Tool panel.
+- **Offline engine**: automatic install with a standalone Python 3.12 runtime per OS/architecture. Linux Maxwell uses the private Maxwell CTranslate2 runtime; Windows uses stock CTranslate2 with NVIDIA CUDA pip wheels; macOS runs CPU-only because CUDA does not exist there.
+- **Packaging**: one PyInstaller spec for all platforms; Linux deb/AppImage, Windows Inno Setup + zip, macOS app + DMG + tarball.
+
 ---
 
 ## 6. Anti-Slop Design & Spatial Discipline

@@ -28,7 +28,7 @@ except ImportError:
 
 from core.config import AppConfig
 from core.groq_client import GroqService
-from core.platform import is_linux, is_macos, is_windows, get_platform
+from core.platform import is_linux, is_macos, is_windows, get_platform, get_history_file
 from core.autostart import set_autostart
 from core.theme import (
     DARK_BACKGROUND, DARK_SURFACE, DARK_CARD, DARK_CARD_HOVER,
@@ -42,6 +42,7 @@ from core.theme import (
 )
 from ui.shortcut_recorder import ShortcutRecorderWidget
 from ui.engine_ui import load_catalog, normalize_model, get_recommendation
+from ui.engine_install import get_install_controller
 
 logger = logging.getLogger("FreeFlow.Onboarding")
 
@@ -634,6 +635,11 @@ class OnboardingWizard(QDialog):
 
     def _on_engine_selected(self, _checked: bool = False):
         self._engine = "local" if self.radio_engine_offline.isChecked() else "groq"
+        if self._engine == "local":
+            try:
+                get_install_controller().ensure_installed()
+            except Exception:
+                pass
         self._update_step_state()
 
     # --------------------------------------------------------------------------
@@ -710,6 +716,13 @@ class OnboardingWizard(QDialog):
             self.combo_offline_model.setCurrentIndex(idx)
         self.combo_offline_model.currentIndexChanged.connect(self._on_offline_model_changed)
         card_layout.addWidget(self.combo_offline_model)
+
+        try:
+            from ui.settings import EngineInstallStatusBar
+            self.install_status = EngineInstallStatusBar(get_install_controller(), self)
+            card_layout.addWidget(self.install_status)
+        except Exception:
+            self.install_status = None
 
         layout.addWidget(card)
         layout.addStretch()
@@ -816,7 +829,7 @@ class OnboardingWizard(QDialog):
         )
         c4 = self._build_feature_item(
             "Local & Private",
-            "Transcripts are saved locally on your device in ~/.config/freeflow/history.json. Audio is not retained after transcription."
+            f"Transcripts are saved locally on your device in {get_history_file()}. Audio is not retained after transcription."
         )
         row2.addWidget(c3)
         row2.addWidget(c4)

@@ -281,7 +281,8 @@ class SystemTrayController(QObject):
 
     def _on_logs_clicked(self):
         """Open temporary log file or display message box with latest status."""
-        log_path = Path(tempfile.gettempdir()) / "freeflow.log"
+        from core.platform import get_log_file
+        log_path = get_log_file()
         content = f"No log file found at {log_path}"
         if log_path.is_file():
             try:

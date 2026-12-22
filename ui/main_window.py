@@ -930,6 +930,12 @@ class MainWindow(QMainWindow):
 
         self.models_section = ModelsSection(self.config, recommended_id=self.engine_section.recommended_id)
         layout.addWidget(self.models_section)
+        try:
+            self.engine_section.recommendation_changed.connect(
+                lambda rec: self.models_section.set_recommended(rec.get("id", ""))
+            )
+        except Exception:
+            pass
 
         self.output_section = OutputSection(self.config)
         layout.addWidget(self.output_section)

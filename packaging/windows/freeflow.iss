@@ -2,7 +2,7 @@
 ; Generates FreeFlow-Setup-x64.exe or FreeFlow-Setup-arm64.exe
 
 #define MyAppName "FreeFlow"
-#define MyAppVersion "1.2.2"
+#define MyAppVersion "1.3.1"
 #define MyAppPublisher "BheeshamKS"
 #define MyAppURL "https://github.com/BheeshamKS/FreeFlow"
 #define MyAppExeName "freeflow.exe"
@@ -42,4 +42,4 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: startupicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--setup"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

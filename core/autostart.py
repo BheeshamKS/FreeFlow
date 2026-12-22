@@ -30,6 +30,12 @@ def _get_exec_command(start_minimized: bool = False) -> str:
 
     # Check if running as PyInstaller / frozen binary
     if getattr(sys, "frozen", False):
+        if is_macos():
+            # Inside FreeFlow.app, sys.executable is Contents/MacOS/freeflow; run the bundle.
+            exe = Path(sys.executable).resolve()
+            for parent in exe.parents:
+                if parent.suffix == ".app":
+                    return f'"/usr/bin/open" -a "{parent}" --args {flag_str}'
         return f'"{sys.executable}" {flag_str}'
 
     # Running from Python source
@@ -194,9 +200,29 @@ def _set_autostart_macos(enable: bool, start_minimized: bool) -> bool:
 """
         plist_file.write_text(plist_content, encoding="utf-8")
         logger.info(f"Created macOS LaunchAgent: {plist_file}")
+        _launchctl_macos(["bootout", f"gui/{os.getuid()}", str(plist_file)])
+        rc = _launchctl_macos(["bootstrap", f"gui/{os.getuid()}", str(plist_file)])
+        if rc != 0:
+            _launchctl_macos(["load", "-w", str(plist_file)])
     else:
         if plist_file.exists():
+            _launchctl_macos(["bootout", f"gui/{os.getuid()}", str(plist_file)])
+            _launchctl_macos(["unload", "-w", str(plist_file)])
             plist_file.unlink(missing_ok=True)
             logger.info("Removed macOS LaunchAgent")
 
     return True
+
+
+def _launchctl_macos(args) -> int:
+    """Run launchctl for the current GUI user. Returns the exit code."""
+    try:
+        proc = subprocess.run(
+            ["launchctl"] + list(args),
+            capture_output=True,
+            timeout=5.0,
+        )
+        return proc.returncode
+    except Exception as e:
+        logger.debug(f"launchctl {' '.join(args)} failed: {e}")
+        return 1

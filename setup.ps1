@@ -12,7 +12,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $ScriptDir
 
 # 1. Check Python
-Write-Host "[INFO] Checking Python installation..." -ForegroundColor Cyan
+Write-Host "[INFO] Checking Python installation... (the offline engine and GPU libraries are installed by the app itself)" -ForegroundColor Cyan
 $PythonCmd = $null
 if (Get-Command python -ErrorAction SilentlyContinue) {
     $PythonCmd = "python"

@@ -292,6 +292,20 @@ class TextInjector:
                 except Exception:
                     pass
 
+        # Windows fallback
+        elif is_windows():
+            try:
+                proc = subprocess.Popen(
+                    ["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
+                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                proc.communicate(input=text.encode("utf-8"), timeout=3.0)
+                if proc.returncode == 0:
+                    logger.info("Copied text to clipboard via PowerShell.")
+                    return True
+            except Exception:
+                pass
+
         logger.warning("Could not copy text to clipboard using any available system tool.")
         return False
 

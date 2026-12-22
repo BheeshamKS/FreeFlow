@@ -184,16 +184,30 @@ class RecordingHUD(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
 
-        # Window Flags:
-        # On Wayland, Qt.ToolTip is mapped to an xdg_popup surface that needs a parent
-        # window. With no parent it is never shown (e.g. KDE Plasma / KWin Wayland on
-        # Arch / CachyOS). Use a normal frameless top-level window there instead.
-        # On X11 and other desktops, ToolTip + Frameless + StaysOnTop floats above all apps.
+        # Window Flags per platform (Linux paths stay exactly as released):
+        # Linux Wayland: frameless top-level without focus (KWin positions it).
+        # Linux X11: ToolTip + Frameless + StaysOnTop floats above all apps.
+        # Windows: frameless tool window, topmost, no activation, hidden from taskbar.
+        # macOS: Qt.Tool maps to an NSPanel that floats above full-screen apps.
+        from core.platform import is_windows, is_macos
+
+        self._is_windows_hud = is_windows()
+        self._is_macos_hud = is_macos()
         flags = (
             Qt.WindowType.FramelessWindowHint |
             Qt.WindowType.WindowStaysOnTopHint
         )
-        if is_wayland_session():
+        if self._is_windows_hud:
+            flags |= (
+                Qt.WindowType.Tool |
+                Qt.WindowType.WindowDoesNotAcceptFocus
+            )
+        elif self._is_macos_hud:
+            flags |= (
+                Qt.WindowType.Tool |
+                Qt.WindowType.WindowDoesNotAcceptFocus
+            )
+        elif is_wayland_session():
             flags |= Qt.WindowType.WindowDoesNotAcceptFocus
         else:
             flags |= Qt.WindowType.ToolTip
@@ -206,6 +220,8 @@ class RecordingHUD(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        if self._is_windows_hud:
+            self._apply_windows_no_activate()
 
         self.setFixedSize(420, 58)
 
@@ -245,13 +261,35 @@ class RecordingHUD(QWidget):
         if is_kde_wayland_session() and os.environ.get("QT_QPA_PLATFORM", "") != "offscreen":
             self._load_kwin_monitor()
 
+    def _apply_windows_no_activate(self):
+        """Expose WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW so the HUD never steals focus."""
+        try:
+            import ctypes
+            hwnd = int(self.winId())
+            user32 = ctypes.windll.user32
+            GWL_EXSTYLE = -20
+            WS_EX_NOACTIVATE = 0x08000000
+            WS_EX_TOOLWINDOW = 0x00000080
+            WS_EX_TOPMOST = 0x00000008
+            style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongW(
+                hwnd, GWL_EXSTYLE,
+                style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            )
+            user32.SetWindowPos(
+                hwnd, -1, 0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0010,  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+            )
+        except Exception:
+            pass
+
     def snap_to_screen(self):
         """Center the HUD capsule above the bottom dock/taskbar."""
         screen = QApplication.primaryScreen()
         if screen:
             geom = screen.availableGeometry()
             x = int(geom.center().x() - (self.width() / 2))
-            # 70px above bottom to ensure clearance over Pop!_OS COSMIC / GNOME docks
+            # 70px above bottom to ensure clearance over docks/taskbars
             y = int(geom.bottom() - self.height() - 70)
             self.move(x, y)
 
@@ -317,8 +355,13 @@ class RecordingHUD(QWidget):
 
     def _present(self):
         """Show and raise the HUD, then place it at the bottom on KDE Wayland."""
+        if getattr(self, "_is_windows_hud", False):
+            self._apply_windows_no_activate()
         self.show()
         self.raise_()
+        if getattr(self, "_is_macos_hud", False):
+            # Qt.Tool panels can drop below full-screen apps without re-raising.
+            QTimer.singleShot(80, self.raise_)
         if is_kde_wayland_session():
             # KWin maps the window asynchronously, so retry until it exists.
             for delay in (60, 150, 350, 700):

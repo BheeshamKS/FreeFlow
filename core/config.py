@@ -252,7 +252,8 @@ class AppConfig:
         elif "SHIFT" in mod:
             parts.append("Shift")
         elif "META" in mod or "SUPER" in mod:
-            parts.append("Super")
+            from core.platform import is_macos, is_windows
+            parts.append("Cmd" if is_macos() else ("Win" if is_windows() else "Super"))
 
         k = self.hotkey_key.upper().replace("KEY_", "")
         if k:
