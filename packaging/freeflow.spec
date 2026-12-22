@@ -6,11 +6,18 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 block_cipher = None
 
+# PyInstaller does not define __file__ inside specs. SPECPATH is the spec folder.
+SPEC_DIR = os.path.abspath(SPECPATH if 'SPECPATH' in globals() else os.getcwd())
+PROJECT_ROOT = os.path.abspath(os.path.join(SPEC_DIR, '..'))
+
+
+def spec_path(*parts):
+    return os.path.join(PROJECT_ROOT, *parts)
+
 
 def read_version():
     try:
-        root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-        text = open(os.path.join(root, 'core', 'version.py'), encoding='utf-8').read()
+        text = open(spec_path('core', 'version.py'), encoding='utf-8').read()
         match = re.search(r'APP_VERSION\s*=\s*["\']([^"\']+)["\']', text)
         if match:
             return match.group(1)
@@ -93,8 +100,8 @@ exe_icon = None
 if sys.platform.startswith('win'):
     exe_icon = '../assets/icon.ico'
 elif sys.platform == 'darwin':
-    icns = '../assets/icon.icns'
-    exe_icon = icns if os.path.isfile(os.path.join(os.path.dirname(__file__), icns)) else '../assets/icon.png'
+    icns = spec_path('assets', 'icon.icns')
+    exe_icon = icns if os.path.isfile(icns) else spec_path('assets', 'icon.png')
 
 exe = EXE(
     pyz,
@@ -131,7 +138,7 @@ if sys.platform == 'darwin':
     app = BUNDLE(
         coll,
         name='FreeFlow.app',
-        icon=exe_icon if exe_icon and exe_icon.endswith('.icns') else '../assets/icon.png',
+        icon=exe_icon if exe_icon and exe_icon.endswith('.icns') else spec_path('assets', 'icon.png'),
         bundle_identifier='com.bheeshamks.freeflow',
         info_plist={
             'CFBundleName': 'FreeFlow',
