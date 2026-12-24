@@ -1,207 +1,260 @@
-<div align="center">
-
-<img src="assets/icon.png" width="96" height="96" alt="FreeFlow Logo" />
-
 # FreeFlow
 
-**Fast, private voice dictation for Linux, Windows, macOS, and Android**  
-*Press a shortcut, speak naturally, and text appears instantly at your cursor.*
+Press a hotkey, speak, and your words land in the text box that has focus.
 
-[![Linux](https://img.shields.io/badge/Platform-Linux-10b981?style=flat-square&logo=linux&logoColor=white)](https://kernel.org)
-[![Windows](https://img.shields.io/badge/Platform-Windows-0078d4?style=flat-square&logo=windows&logoColor=white)](https://microsoft.com)
-[![macOS](https://img.shields.io/badge/Platform-macOS-000000?style=flat-square&logo=apple&logoColor=white)](https://apple.com)
-[![Android](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/BheeshamKS/FreeFlow-Pocket)
-[![Python](https://img.shields.io/badge/Python-3.10%2B-blue?style=flat-square&logo=python&logoColor=white)](https://python.org)
-[![Groq LPU](https://img.shields.io/badge/Groq%20LPU-Whisper%20Large%20v3-f59e0b?style=flat-square)](https://groq.com)
-[![License](https://img.shields.io/badge/License-MIT-gray?style=flat-square)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20macOS-2b2b2b?style=flat-square)](#install-and-run)
+[![Latest release](https://img.shields.io/github/v/release/BheeshamKS/FreeFlow?style=flat-square&label=release)](https://github.com/BheeshamKS/FreeFlow/releases/latest)
 
-</div>
+![FreeFlow hub window with the Dictation dashboard](docs/images/hub-dashboard.png)
 
----
+## What it is
 
-## What It Does
+FreeFlow is a desktop voice dictation app for Linux, Windows, and macOS. Press a global shortcut, speak, and the transcript is typed into the focused text box. Audio is sent to Groq Whisper for transcription, or processed on your computer with an optional offline engine. History, settings, and saved recordings stay on your device.
 
-FreeFlow is a high-speed, native voice-to-text dictation application.
+## Features
 
-- **Instant Dictation (~300ms)**: Press your global shortcut from any app (terminal, IDE, browser, chat), speak, and text is typed straight into your active cursor.
-- **Cross-Platform Native Injection**: Direct active window injection across Linux (Wayland & X11), Windows, and macOS.
-- **Whisper Large v3**: High-accuracy speech recognition powered by Groq's ultra-fast LPUs.
-- **Microphone Selection**: Choose any physical, USB, Bluetooth, or virtual input device directly in Preferences with real-time hardware scanning.
-- **Automated Self-Updating**: Automatically checks GitHub Releases on startup with Auto-Update and Ask Before Updating modes—never requires manual re-downloading.
-- **Minimalist HUD**: Floating waveform capsule with real-time audio visualization while speaking.
-- **Optional Offline Engine**: Groq works out of the box. Pick **Offline** in Preferences and FreeFlow installs `faster-whisper` and the GPU libraries automatically on Linux, Windows and macOS. It picks a model for your hardware and can fall back to it after a Groq network, auth or too-large error.
-- **Long Recording Safety**: Recordings stream to disk while you speak. Failed transcriptions keep the audio, and `Alt+Shift+R` retries the saved recording. Large Groq uploads are encoded to FLAC and split under the 25 MB limit.
-- **Roman Urdu / Hinglish Output**: Choose Native script, Roman Urdu or Hinglish in Preferences. Conversion uses Groq when an API key is set, and offline rules otherwise.
-- **Private & Lightweight**: 0% idle CPU usage and 100% private local history stored on your device.
+- **Global hotkey and floating HUD.** The default shortcut is `Alt + R` in toggle mode (press to start, press again to stop). Hold-to-talk is available in Settings. A draggable capsule shows live audio levels and status without taking focus.
+- **Retry the last recording with `Alt + Shift + R`.** Every finished recording is saved as `last_recording.wav` and is kept after success and after failure. `Alt + Shift + R` retranscribes that saved audio with the current engine and pastes the result. Repeated retries work; a new recording replaces the previous file.
+- **Saved history.** Every transcript is stored locally in `history.json` (up to 200 entries). The History view supports search, copy, clear, and word counts. The dashboard shows total dictations, words spoken, and the active engine.
+- **GPU support when available.** FreeFlow checks CPU cores, RAM, and CUDA support, recommends a local model for the hardware, and uses a working NVIDIA GPU for offline transcription. Maxwell GPUs (compute 5.0/5.2) on Linux x86_64 get a private runtime with the Maxwell CTranslate2 wheel and CUDA libraries. macOS and unsupported GPUs fall back to CPU and show the reason in the Engine card.
+- **Automatic dependency install for the offline engine.** Choosing Offline or clicking Download installs `faster-whisper` into the app environment, a user folder, or a private virtual environment. No sudo and no manual `pip` step are needed. Windows and macOS frozen builds download a standalone Python 3.12 runtime first. Models download only when you click Download.
+- **Engine and model choice.** Use Groq cloud (default `whisper-large-v3`) or local faster-whisper models from Tiny to Large v3. The Models card offers Download, Cancel, Select, and Delete. The Engine card adds optional local fallback when Groq fails and voice detection (VAD) for offline audio.
+- **Output and recording controls.** Choose Native script, Roman Urdu, or Hinglish output, add custom vocabulary, set the retranscribe hotkey, set saved-recording retention, enable light cleanup, and run a local model speed test.
+- **Settings cards.** The Settings page contains cards for hotkey, microphone, startup, updates, Groq API key, Engine, Models, Output, Recording, setup wizard, troubleshooting, and quit. Changes save as you edit them.
+- **Long recording safety.** Audio streams to disk while you speak. Large Groq uploads are converted to FLAC when FFmpeg is available and split under Groq's 25 MB limit.
+- **Linux, Windows, and macOS.** Global hotkeys use `evdev` on Linux and `pynput` on Windows and macOS. Text injection uses native tools on each platform. Autostart uses XDG desktop entries, the Windows Run key, or a macOS LaunchAgent.
+- **Local and lightweight.** Settings and history are stored locally. Groq mode uses cloud transcription only; offline mode runs on the machine. The app checks GitHub Releases for updates and can update itself in place.
 
----
+### HUD states
 
-## Requirements
+| Recording | Transcribing |
+| --- | --- |
+| ![HUD capsule while recording](docs/images/hud-recording.png) | ![HUD capsule while transcribing](docs/images/hud-transcribing.png) |
 
-- **Operating System**: Linux (Wayland or X11), Windows 10/11, or macOS (11.0+)
-- **Python**: 3.10 or higher *(only required if installing from source)*
-- **Groq API Key**: Free tier available at [console.groq.com/keys](https://console.groq.com/keys)
-- **Microphone**: Working audio input
+When a transcription fails, the recording stays on disk and the HUD shows `Saved. Alt+Shift+R to retry`. If local fallback runs, the HUD shows `Using offline model`.
 
----
+### First-run setup
 
-## Installation
+![FreeFlow setup wizard on the speech engine choice step](docs/images/onboarding-engine.png)
 
-Choose whether to download a ready-to-run pre-built installer or install from source using a terminal command:
+The setup wizard runs on first launch when there is no saved Groq API key or setup is not complete. It asks for the speech engine (Groq or Offline), the API key or offline model, the shortcut and recording mode, and startup preferences. Run it again from Settings or with `--setup`.
 
-One install path per platform: download the installer for your OS, or run the single setup command. Nothing else needs to be installed by hand. Python packages, PortAudio, FFmpeg fallback and the offline engine are installed or downloaded by FreeFlow.
+### Settings
 
-### Option 1: Download Pre-Built Installers (Easiest)
+![FreeFlow Settings with the Engine and Models cards](docs/images/settings-engine-models.png)
 
-Download the installer or binary for your OS directly from the [Latest Release](https://github.com/BheeshamKS/FreeFlow/releases/latest):
+![FreeFlow Settings with the Output and Recording cards](docs/images/settings-output-recording.png)
 
-| Operating System | Download File | Format | Description |
-|---|---|---|---|
-| 🪟 **Windows** | [**`FreeFlow-Setup-Windows.exe`**](https://github.com/BheeshamKS/FreeFlow/releases/latest/download/FreeFlow-Setup-Windows.exe) | Installer `.exe` | 1-Click setup installer with desktop & Start menu shortcuts *(portable [`.zip`](https://github.com/BheeshamKS/FreeFlow/releases/latest/download/FreeFlow-windows-x64.zip) also available)* |
-| 🐧 **Linux** | [**`FreeFlow-x86_64.AppImage`**](https://github.com/BheeshamKS/FreeFlow/releases/latest) | AppImage | Standalone binary — runs on any Linux distribution without installation (`chmod +x && ./...`) |
-| 🐧 **Linux** | [**`freeflow_amd64.deb`**](https://github.com/BheeshamKS/FreeFlow/releases/latest) | Debian Package | Native `.deb` package for Ubuntu, Debian, Linux Mint, Pop!_OS (`sudo dpkg -i`) |
-| 🍎 **macOS** | [**`FreeFlow-macOS.dmg`**](https://github.com/BheeshamKS/FreeFlow/releases/latest) | Disk Image `.dmg` | Native drag-and-drop installer for `/Applications` *(portable [`.tar.gz`](https://github.com/BheeshamKS/FreeFlow/releases/latest) also available)* |
+### History and saved-audio retry
 
----
+![FreeFlow History view with search and copy controls](docs/images/history.png)
 
-### Option 2: Install via Terminal Commands (From Source)
+![Troubleshooting view with a recovered saved recording and retry button](docs/images/retry-dialog.png)
 
-Run the single-line command for your platform. The setup script automatically creates a virtual environment, installs dependencies, and launches the onboarding wizard:
+## How it works
 
-#### 🐧 Linux
+1. You press the dictation hotkey (`Alt + R` by default) or click the Voice Orb. The hotkey listener starts the recorder.
+2. The recorder captures mono audio at 16 kHz and streams it to `last_recording.wav` in the cache folder. Audio levels drive the HUD waveform.
+3. Press the hotkey again, or release it in hold-to-talk mode, to stop. The saved WAV is kept for retries.
+4. The transcriber sends the audio to Groq Whisper, or to the local faster-whisper model when Offline is selected. Large Groq uploads are split; optional output conversion, light cleanup, or Groq LLM formatting runs after transcription. If local fallback is on and a local model is ready, a Groq network, auth, or size error uses the local model.
+5. The injector checks for an active text box. If one has focus, it pastes or types the text there. If no text box has focus, it copies the text to the clipboard and says so on the HUD. On Wayland the transcript stays on the clipboard; on other platforms the previous clipboard is restored after a short delay.
+6. The transcript is added to local history and the HUD shows Done.
+
+```mermaid
+flowchart LR
+    A[Hotkey or Voice Orb] --> B[Recorder]
+    B --> C[last_recording.wav]
+    B --> D[HUD waveform]
+    C --> E{Engine}
+    E -->|Groq| F[Groq Whisper]
+    E -->|Offline| G[faster-whisper on CPU or GPU]
+    F --> H[Optional output conversion and cleanup]
+    G --> H
+    H --> I{Text box focused?}
+    I -->|Yes| J[Paste or type into active app]
+    I -->|No| K[Copy to clipboard]
+    J --> L[Save to history]
+    K --> L
+```
+
+## Install and run
+
+Download a release build from the [latest release](https://github.com/BheeshamKS/FreeFlow/releases/latest). Release downloads do not need `sudo` (the `.deb` package uses your normal package manager).
+
+### Linux
+
+| File | How to run |
+| --- | --- |
+| `FreeFlow-1.3.1-x86_64.AppImage` | `chmod +x FreeFlow-1.3.1-x86_64.AppImage` then run it. |
+| `FreeFlow-1.3.1-linux-x86_64.tar.gz` | Extract and run the `freeflow` binary. |
+| `freeflow_1.3.1_amd64.deb` | Install with your package manager, then run `freeflow`. |
+
+From source:
+
 ```bash
 git clone https://github.com/BheeshamKS/FreeFlow.git && cd FreeFlow && ./setup.sh
 ```
 
-#### 🍎 macOS
+`setup.sh` creates `.venv`, installs the Python packages, offers to install system packages with your distro package manager (this uses `sudo`), adds you to the `input` group for `evdev` hotkeys if needed, and starts the setup wizard. You can install the system packages with your own package manager instead.
+
+### Windows
+
+Download `FreeFlow-Setup-Windows.exe` and run it, or unzip `FreeFlow-windows-x64.zip` and run the executable. Standard user permissions are enough.
+
+From source in PowerShell:
+
+```powershell
+git clone https://github.com/BheeshamKS/FreeFlow.git; cd FreeFlow; .\setup.ps1
+```
+
+`setup.bat` runs the same script. The script creates `.venv`, installs the Python requirements, creates `freeflow.cmd`, and starts the setup wizard.
+
+### macOS
+
+Download `FreeFlow-1.3.1-macOS.dmg`, open it, and drag **FreeFlow** to Applications, or extract `FreeFlow-1.3.1-macOS-universal.tar.gz`. Grant **Accessibility** (global hotkey and text injection), **Input Monitoring** (global hotkey), and **Microphone** permissions when macOS asks.
+
+From source:
+
 ```bash
 git clone https://github.com/BheeshamKS/FreeFlow.git && cd FreeFlow && ./setup-mac.sh
 ```
 
-#### 🪟 Windows (PowerShell)
-```powershell
-git clone https://github.com/BheeshamKS/FreeFlow.git; cd FreeFlow; .\setup.ps1
-```
-*(Or double-click `setup.bat` after cloning).*
+`setup-mac.sh` uses Homebrew for PortAudio and FFmpeg if Homebrew is present, creates `.venv`, installs the Python requirements, adds `~/.local/bin/freeflow`, and starts the setup wizard.
 
----
+### Groq API key
 
-## How to Use
+Groq mode needs a free API key. Create one at [console.groq.com/keys](https://console.groq.com/keys), then enter it in the setup wizard or in **Settings → Groq Cloud Speech Engine** and click **Test Connection**. Do not put the key in this README, issues, or commits. Offline mode needs no API key.
 
-1. **Start Dictation**: Press **`Alt + R`** (default shortcut).
-2. **Speak**: The floating waveform pill will appear and capture your voice.
-3. **Paste**: Press **`Alt + R`** again (or release if using hold-to-talk). Text is transcribed and typed into your focused window in ~300ms.
+### What downloads on first run
 
-### Desktop App & Settings
+- **Groq mode:** no model or runtime download. The app only checks for updates in the background.
+- **Offline engine:** choosing Offline or clicking Download starts the install: `faster-whisper` and `av<19` into the user environment, plus NVIDIA CUDA libraries when a supported GPU is found. Frozen Windows and macOS builds download a standalone Python 3.12 runtime into the app data folder. Linux Maxwell GPUs download a private Python 3.12 runtime, the Maxwell CTranslate2 wheel, and CUDA/OpenBLAS libraries under `~/.local/share/freeflow`.
+- **Local models:** downloaded into the cache `models` folder only when you click Download in the Models card.
 
-- Launch **FreeFlow** from your application menu or run `freeflow` in your terminal.
-- **History**: Search previous dictations, copy past text, or check your spoken word counts.
-- **Custom Shortcut**: Change your hotkey under **Settings** by pressing the shortcut recorder button and typing your desired key combination.
-- **Setup Wizard**: Run `freeflow --setup` at any time to re-run the onboarding guide.
+### What stays a system package
 
----
+- **Audio:** PortAudio (`libportaudio2`/`portaudio`) for `sounddevice`, or a recording fallback tool (`parecord`, `arecord`, or `ffmpeg`). Microphone permission is managed by the OS.
+- **Linux keyboard and clipboard tools:** `wl-clipboard` and `wtype` on Wayland, `xclip` and `xdotool` on X11, and membership in the `input` group for `evdev` global hotkeys. Wayland injection also tries `/dev/uinput`, which must be writable by your user.
+- **FFmpeg (optional):** used to convert large Groq uploads to FLAC; without it FreeFlow uploads WAV and splits the file.
+- **Desktop notifications (optional):** `notify-send` on Linux, or the native notification fallback.
 
-## FreeFlow for Android (FreeFlow Pocket)
+## Usage
 
-FreeFlow is also available on Android as **[FreeFlow Pocket](https://github.com/BheeshamKS/FreeFlow-Pocket)**:
+| Action | Default | Notes |
+| --- | --- | --- |
+| Start or stop dictation | `Alt + R` | Toggle mode. Hold-to-talk is an option in Settings. |
+| Retranscribe saved recording | `Alt + Shift + R` | Configurable in the Recording card. Works after success and failure. |
+| Start or stop from the UI | Click the Voice Orb or use the tray menu | The tray menu also has Preferences, Check for Updates, Troubleshooting, View Recent Log, and Quit. |
+| Open Settings | Settings in the Hub sidebar, or `--settings` | Changes save automatically. |
+| Run setup again | Launch Setup Wizard in Settings, or `--setup` | |
 
-- **Floating Voice Capsule**: Wispr Flow inspired floating orb capsule available anywhere across your apps.
-- **Custom Keyboard IME**: Samsung Keys Cafe styled on-screen keyboard with instant dictation key.
-- **Quick Settings Tile**: Start and stop listening right from the Android notification bar.
-- **Sub-300ms Whisper Large v3**: Same ultra-fast Groq speech inference on your mobile device.
+### Settings walkthrough
 
-- **GitHub Repository**: [https://github.com/BheeshamKS/FreeFlow-Pocket](https://github.com/BheeshamKS/FreeFlow-Pocket)
-- **Releases**: [FreeFlow Pocket Latest Release](https://github.com/BheeshamKS/FreeFlow-Pocket/releases/latest)
+Open **Settings** in the Hub sidebar. The page has these cards:
 
----
+1. **Global Dictation Hotkey:** record a new shortcut with Record Shortcut, reset to `Alt + R`, and choose Toggle mode or Hold-to-Talk.
+2. **Audio & Microphone Device:** pick System Default Microphone or a detected device. Click Refresh Devices after plugging in a USB or Bluetooth microphone.
+3. **Startup & Window Behavior:** start on login, start minimized to the tray, close to tray, and show the floating HUD.
+4. **Software Updates:** check on startup, choose Auto-update or Ask before updating, and run Check for Updates Now.
+5. **Groq Cloud Speech Engine:** enter or reveal the API key and run Test Connection.
+6. **Engine:** choose Groq (cloud) or Offline (local models). Shows the engine install status, hardware recommendation reason, local fallback, and VAD.
+7. **Models:** shows the catalog with size, notes, and a Recommended badge. Download, cancel, select, or delete a model. The models folder path is shown at the bottom.
+8. **Output:** choose Native script, Roman Urdu, or Hinglish. A helper line says whether conversion uses Groq or offline rules. Add custom vocabulary separated by commas.
+9. **Recording:** set the retranscribe hotkey, keep failed recordings for 1 to 720 hours (default 24), enable light cleanup, and run Test Speed for the selected local model.
+10. **First-Time Setup Guide, Common Troubleshooting & Help, Application Control:** re-run onboarding, open the help guide, or quit FreeFlow.
 
-## Platform Notes & Troubleshooting
+## Configuration
 
-### Linux (Global Hotkey Permissions)
-Kernel-level global shortcut detection (`evdev`) requires membership in the `input` group:
+### Storage locations
+
+| Item | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| Settings | Qt QSettings (`FreeFlow`/`FreeFlow`) | Qt QSettings | Qt QSettings |
+| History and `.env` | `$XDG_CONFIG_HOME/freeflow` or `~/.config/freeflow` | `%APPDATA%\FreeFlow` | `~/Library/Application Support/FreeFlow` |
+| History file | `history.json` in the config folder | `history.json` in the config folder | `history.json` in the config folder |
+| Saved recording and models | `$XDG_CACHE_HOME/freeflow` or `~/.cache/freeflow` | `%LOCALAPPDATA%\FreeFlow\cache` | `~/Library/Caches/FreeFlow` |
+| Saved recording file | `last_recording.wav` in the cache folder | `last_recording.wav` in the cache folder | `last_recording.wav` in the cache folder |
+| Offline engine and runtime data | `~/.local/share/freeflow` | `%LOCALAPPDATA%\FreeFlow` | `~/Library/Application Support/FreeFlow` |
+| Log | `/tmp/freeflow.log` | `%TEMP%\freeflow.log` | `/tmp/freeflow.log` |
+
+### Environment variables
+
+- `GROQ_API_KEY`: API key for Groq mode. FreeFlow reads it from the environment or from a `.env` file in the config folder, the current folder, or the repository root. A key saved in Settings takes priority.
+- `FFMPEG_AUDIO_DEV`: overrides the FFmpeg input device string used by the Windows/macOS recorder fallback.
+- Standard path and session variables: `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `APPDATA`, `LOCALAPPDATA`, `APPIMAGE`, `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, and `XDG_CURRENT_DESKTOP`/`KDE_FULL_SESSION`.
+- Standard proxy variables such as `HTTP_PROXY` and `HTTPS_PROXY` are honored by the Groq client on restricted networks.
+
+### Choosing GPU or CPU
+
+There is no manual GPU/CPU switch. FreeFlow checks the hardware and uses a GPU only when the CUDA check passes; otherwise it runs on CPU and shows the reason in the Engine card. The Models card marks the recommended model for your CPU, RAM, and GPU.
+
+- With a working NVIDIA GPU, Offline mode uses CUDA and the recommended model is usually `large-v3-turbo`.
+- On a CPU-only machine, FreeFlow uses CPU inference (`small` or `base` are recommended) and the speed test reports whether the model is fast enough.
+- macOS always uses CPU. Maxwell GPUs outside Linux x86_64 use CPU and show a clear reason.
+- To keep CPU load low, use Groq cloud or a smaller offline model. Delete unused models from the Models card.
+
+## Troubleshooting
+
+**Dictation does not paste on Wayland.** FreeFlow tries `/dev/uinput` first, then `wl-copy`/`wtype`, then X11 tools. Make sure `/dev/uinput` is writable by your user and install `wl-clipboard` and `wtype`. If no text box is focused, FreeFlow copies to the clipboard instead of pasting and shows that on the HUD. Press `Ctrl + V` to paste.
+
+**The global hotkey does nothing on Linux.** `evdev` needs read access to input devices. Add your user to the `input` group and log out and back in:
+
 ```bash
 sudo usermod -aG input $USER
 ```
-> If newly added to the `input` group, log out and log back in to apply changes.
 
-### macOS (Permissions)
-macOS asks for permissions the first time. Grant them in:
-> **System Settings → Privacy & Security → Accessibility** (global hotkey and text injection)
-> **System Settings → Privacy & Security → Input Monitoring** (global hotkey)
-> **System Settings → Privacy & Security → Microphone** (recording)
+**The hotkey or text injection does nothing on macOS.** Grant Accessibility, Input Monitoring, and Microphone permissions in System Settings → Privacy & Security, then restart FreeFlow.
 
-### Windows
-Runs out of the box with standard user permissions. Allow microphone access in **Settings → Privacy → Microphone** if Windows blocks it. Windows 11 on ARM is supported via built-in x64 emulation.
+**Recording is empty or no microphone is found.** Open Settings → Audio & Microphone Device, click Refresh Devices, and select your microphone. Check that the microphone is not muted and that the OS allows microphone access. On Linux, install PortAudio or one of `parecord`, `arecord`, or `ffmpeg`.
 
-### Offline Engine (Optional, Installs Automatically)
-FreeFlow runs with Groq only and needs no extra packages. To use local models, open Preferences -> Engine, pick Offline (local models) and download the recommended model. FreeFlow installs the engine itself; you do not run pip or install Python:
+**The offline engine will not start or reports missing dependencies.** Open Settings → Engine, keep Offline selected, and use Try again if the install failed. The engine installs into your user folders without sudo. If the card asks for a restart, click Restart FreeFlow. You can also switch to Groq while you fix it.
 
-- **Linux**: `faster-whisper` is installed into the app or a user folder. Maxwell NVIDIA GPUs (compute 5.0/5.2, glibc 2.39+, x86_64) get a private Python 3.12 runtime, the Maxwell CTranslate2 wheel and CUDA libraries under `~/.local/share/freeflow`.
-- **Windows**: FreeFlow downloads a standalone Python 3.12 runtime into `%LOCALAPPDATA%/FreeFlow/runtime`, installs `faster-whisper`, and adds the NVIDIA CUDA pip libraries (`cublas`, `cudnn`, `nvrtc`) for modern NVIDIA GPUs. Maxwell GPUs have no Windows CTranslate2 build, so FreeFlow uses the CPU and says so in the recommendation.
-- **macOS**: FreeFlow downloads a standalone Python 3.12 runtime into `~/Library/Application Support/FreeFlow/runtime` and installs the CPU engine. macOS has no NVIDIA CUDA support, so FreeFlow uses the CPU and says so in the recommendation.
+**A recording failed and you do not want to speak again.** The audio is kept in `last_recording.wav`. Press `Alt + Shift + R`, or open the HUD error / Troubleshooting guide and use Retry Transcription with Saved Audio. You can also export the WAV from that dialog. New recordings replace the old file, and the Recording card controls how long old audio is kept.
 
-Models live in the platform cache folder: `~/.cache/freeflow/models` on Linux, `%LOCALAPPDATA%/FreeFlow/cache/models` on Windows, and `~/Library/Caches/FreeFlow/models` on macOS. Downloads start only when you click Download. FreeFlow detects CPU cores, RAM and CUDA support, and recommends the best model for the machine. Keep `small` or larger for Roman Urdu and Hinglish output.
+**Groq rate limit, network, or firewall error.** Wait 30 to 60 seconds for rate limits, then retry with `Alt + Shift + R`. Check that `api.groq.com:443` is reachable and allow FreeFlow or Python through your firewall or proxy. If local fallback is enabled and a suitable model is downloaded, FreeFlow can transcribe the saved audio locally.
 
-### Config, Data and Log Paths
-| Item | Linux | Windows | macOS |
-|---|---|---|---|
-| Config and history | `~/.config/freeflow` | `%APPDATA%/FreeFlow` | `~/Library/Application Support/FreeFlow` |
-| Cache and models | `~/.cache/freeflow` | `%LOCALAPPDATA%/FreeFlow/cache` | `~/Library/Caches/FreeFlow` |
-| Optional engine data | `~/.local/share/freeflow` | `%LOCALAPPDATA%/FreeFlow` | `~/Library/Application Support/FreeFlow` |
-| Log file | `/tmp/freeflow.log` | `%TEMP%/freeflow.log` | `/tmp/freeflow.log` |
+**A model is missing or unavailable.** Open Settings → Models and download the model, or choose another model. In Groq mode, select a supported Whisper model in AI & Audio. If no saved recording exists, the retry hotkey shows `No saved recording to retry`.
 
-### Long Recording Safety and Retry
-While you record, audio streams to `last_recording.wav` in the platform cache folder above (owner-only permissions). If a transcription fails, the file is kept and the HUD shows `Saved. Alt+Shift+R to retry`. Press the retranscribe hotkey (`Alt+Shift+R` by default) to send the saved audio through the current engine. If fallback is enabled and a local model is ready, a Groq network, auth or too-large error runs the local model and the HUD shows `Using offline model`.
+More help is built into the app under **Common Troubleshooting & Help**, and the log is at `/tmp/freeflow.log` on Linux and macOS or `%TEMP%\freeflow.log` on Windows.
 
-Large Groq uploads use FFmpeg for FLAC when it is present in the app bundle or on PATH; otherwise FreeFlow uploads WAV and splits the file as needed.
+## Development
 
-### Roman Urdu / Hinglish Output
-FreeFlow can type Pakistani Urdu and Hinglish in Latin letters (WhatsApp style) with the **Output style** setting (Native script / Roman Urdu / Hinglish). With a Groq API key, a Groq Llama model converts the transcript. Without a key, a built-in rule converter changes Devanagari to Latin script.
+Run the unit tests offscreen:
 
-Hindi/Urdu mode for Pakistani Urdu speech is untested on real audio. It needs a `small` or larger Whisper model.
-
----
-
-## Contributing & Reporting Issues
-
-We welcome community contributions, bug reports, and feedback!
-
-### Reporting a Bug or Requesting a Feature
-1. Head to [GitHub Issues](https://github.com/BheeshamKS/FreeFlow/issues).
-2. Click **New Issue** and select either **Bug Report** or **Feature Request**.
-3. For bugs, please include your OS (distro/version), display session (Wayland/X11), and any relevant lines from your log file (`/tmp/freeflow.log` on Linux/macOS or `%TEMP%\freeflow.log` on Windows).
-
-### Contributing Code
-1. Fork the repository and clone your fork.
-2. Create a feature branch: `git checkout -b feature/my-new-feature`.
-3. Commit your changes: `git commit -m "feat: description of improvement"`.
-4. Push to your fork and submit a Pull Request.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for full guidelines.
-
-### Building Windows and macOS Installers
-Installers are built by `.github/workflows/release.yml` for every `v*` tag:
-
-- **Windows** (`windows-latest`, Python 3.12 x64): PyInstaller with `packaging/freeflow.spec`, then Inno Setup `packaging/windows/freeflow.iss`. Produces `FreeFlow-Setup-Windows.exe` and `FreeFlow-windows-x64.zip`.
-- **macOS** (`macos-latest`, Python 3.12): `packaging/macos/make_icns.sh`, PyInstaller `packaging/freeflow.spec` (`FreeFlow.app`), then `packaging/macos/build_dmg.sh`. Produces `FreeFlow-<version>-macOS.dmg` and `FreeFlow-<version>-macOS-universal.tar.gz`.
-- **Linux** (`ubuntu-22.04`): PyInstaller, `packaging/build_deb.sh` and `packaging/build_appimage.sh`. Produces `.deb`, `.AppImage` and `.tar.gz`.
-
-To build locally on Windows or macOS, run in the repo root after installing Python 3.12:
-
-```powershell
-pip install -r requirements.txt pyinstaller
-pyinstaller packaging/freeflow.spec --distpath dist --workpath build -y
+```bash
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 ```
+
+No linter configuration is checked in; follow PEP 8.
+
+Build installers with PyInstaller:
 
 ```bash
 pip install -r requirements.txt pyinstaller
-./packaging/macos/make_icns.sh
 pyinstaller packaging/freeflow.spec --distpath dist --workpath build -y
-./packaging/macos/build_dmg.sh 1.3.1
 ```
 
----
+Platform packaging scripts live in `packaging/`. The GitHub Actions workflow `.github/workflows/release.yml` builds Linux (`.deb`, AppImage, tar.gz), Windows (Setup EXE, zip), and macOS (DMG, tar.gz) assets on `v*` tags.
+
+Project layout:
+
+- `app.py`: application entry point, signal wiring, recording and retry flow.
+- `core/`: configuration, audio recorder, transcriber backends, Groq client, model catalog, engine installer, GPU support, text injection, history, updates, and platform paths.
+- `ui/`: Hub window, HUD capsule, setup wizard, settings sections, shortcut recorder, tray, and troubleshooting dialog.
+- `tests/`: offscreen unit tests.
+- `packaging/`: PyInstaller spec and platform build scripts.
+- `docs/images/`: screenshots used in this README.
+
+## Contributing
+
+Report bugs and request features in [GitHub Issues](https://github.com/BheeshamKS/FreeFlow/issues). Include your OS, Linux display session (Wayland or X11), FreeFlow version, and relevant log lines. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, branch naming, and pull request guidelines.
 
 ## License
 
-Released under the [MIT License](LICENSE).
+FreeFlow is released under the [MIT License](LICENSE).
+
+## Credits
+
+Built by [BheeshamKS](https://github.com/BheeshamKS). FreeFlow uses PyQt6, the Groq API, Whisper, faster-whisper/CTranslate2, FFmpeg (optional), and Python packaging libraries. The Android companion is [FreeFlow Pocket](https://github.com/BheeshamKS/FreeFlow-Pocket); its releases are at [FreeFlow-Pocket releases](https://github.com/BheeshamKS/FreeFlow-Pocket/releases/latest).
